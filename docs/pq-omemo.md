@@ -190,39 +190,42 @@ account identity or physical phone was changed for these checks.
 
 ## Sending latency and discovery
 
-Fingerprint discovery fetches and verifies public bundles outside the ratchet
-monitor. Only cache updates and durable device observations acquire that monitor.
-An established-session send can therefore proceed while the security UI refreshes
-fingerprints. A peer cache epoch fences responses invalidated by PEP notifications,
-reinitialization or close. Explicit refreshes still bypass the one-minute cache.
-Confirmed absence is cached for that minute; malformed bundles and request failures
-invalidate an older cached bundle and still fail closed. Existing pinned sessions
-can use confirmed-missing prekeys, as before; an absent bundle cannot start a session.
+Established sends use fingerprint-bound, unblocked local ratchets, including after
+idle or service recreation with empty memory caches. Successful text and media
+sends do not schedule key discovery. Authenticated incoming messages continue the
+native key exchange; public bundle lookup is for new devices, explicit review,
+or one bounded recovery after a local encryption failure before transmission.
+Uncertain wire delivery is not retried automatically and never falls back to plaintext.
 
-This preserves the orphan-device fix from `4736f7edd` and conversation/own-device
-blind-trust fixes from `ce56ff30c` and `36c20cd02`. Ratchet persistence, explicit
-blocks, expected-fingerprint approval and payload authentication are unchanged.
-The original concurrency regression times out against the prior implementation;
-with discovery stalled, the updated host-JNI test sends in about 1.4ms. Five latency
-tests, 27 native/server tests and three interoperability tests passed locally. These
-host measurements do not substitute for the final APK emulator gate or phone timing.
+Verified active device lists are persisted beside the ratchets. Own-device copies
+require an authoritative list, including a verified empty list; unknown own devices
+are never inferred absent. A device-list PEP notification supplies its verified
+current list directly. A bundle notification invalidates cached public prekeys,
+while retaining the active list and existing ratchets. Retraction, deletion and
+purge record an empty active list. Explicit blocks, pinned identities, payload
+authentication and the orphan-device fix remain enforced.
 
-The native message store also indexes scoped stanza reply IDs and media batch
-position. Schema 39 backfills these indices without changing reply author/direction
-matching, correction handling or ambiguous-ID rejection. A normal column stores
-the stanza suffix so this query does not depend on SQLite expression-index support.
+Explicit discovery and replenishment perform network I/O outside the ratchet
+monitor. Short cache updates and durable observations acquire the monitor; a peer
+epoch fences late responses invalidated by newer PEP events, reinitialization or
+close. A failed review cannot force a usable session back onto network discovery.
 
-Established sends now try fingerprint-bound, unblocked ratchets before key discovery,
-including the first send after recreating the service with empty memory caches.
-A known current device list is honored; otherwise previously observed devices
-are used only when every included device has a matching trusted session. New or
-unusable sessions take the discovery path. Successful sends schedule coalesced,
-one-minute background refreshes. PEP invalidations and failed explicit discovery
-require fresh keys. A local cryptographic failure can trigger one fresh-key retry
-before any stanza is transmitted; uncertain delivery is never retried as plaintext.
-The empty-cache host regression sends and decrypts in 2.02ms while PEP is stalled.
+The 0.2.242 attempt retained successful-send background checks and invalidated
+sessions' active lists on ordinary bundle notifications. This undid its local fast
+path after idle. A bounded phone off-CPU capture found about 27.7 cumulative
+seconds in send-side key fetching versus 74ms in native message encryption. These
+are capture totals, not individual message timings. A regression using the real
+PEP listener failed on 0.2.242 because the first send made a metadata IQ. Seven
+latency regressions now cover text and encrypted media, unchanged list/bundle
+notifications, stalled review, trust and empty memory caches. The native/server
+suite and three interoperability tests pass. Host timings are not phone acceptance.
 
-The verified active device lists are persisted beside the local ratchets. Own-device
-copies require a previously verified list, including a confirmed empty list;
-unknown own devices are never inferred to be absent. PEP notifications invalidate
-that persisted list. These are local encrypted records, with no new wire metadata.
+The same capture found upload-response waiting separately from encryption.
+Confirmation checks no longer back off for 1, 2, 4, then 8 seconds while the server
+withholds its ACK. A controlled commit-after-3.3s regression improved from 7.14s
+to about 4s with one PUT and verified bytes. Genuine upload/commit time still applies.
+
+The message store indexes scoped stanza reply IDs and media batch position.
+Schema 39 backfills these indices without changing reply author/direction matching,
+correction handling or ambiguous-ID rejection. A normal column holds the stanza
+suffix, avoiding SQLite expression-index requirements.

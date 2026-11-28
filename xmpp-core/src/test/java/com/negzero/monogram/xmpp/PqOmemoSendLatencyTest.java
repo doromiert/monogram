@@ -84,6 +84,15 @@ class PqOmemoSendLatencyTest {
         }
     }
     @Test void firstSendAfterServiceRestartUsesPinnedSessionWithoutWaitingForDiscovery() throws Exception {
+        firstSendWithBundleNotification(null);
+    }
+    @Test void bundleNotificationsDoNotBlockTextOrMediaWithExistingSessions() throws Exception {
+        firstSendWithBundleNotification(PqOmemoPep.BUNDLES);
+    }
+    @Test void unchangedDeviceListNotificationDoesNotBlockPinnedSessions() throws Exception {
+        firstSendWithBundleNotification(PqOmemoPep.DEVICES);
+    }
+    private void firstSendWithBundleNotification(String node) throws Exception {
         PqOmemoNativeTest.Pair pair=new PqOmemoNativeTest.Pair();
         assertEquals("initial",pair.receive(pair.bob,pair.alice,pair.send(pair.alice,pair.bob,pair.bobBundle,"initial")).getBody());
         assertEquals("reply",pair.receive(pair.alice,pair.bob,pair.send(pair.bob,pair.alice,pair.aliceBundle,"reply")).getBody());
@@ -103,11 +112,37 @@ class PqOmemoSendLatencyTest {
             };
             org.jivesoftware.smack.packet.Message plain=new org.jivesoftware.smack.packet.Message(org.jxmpp.jid.impl.JidCreate.entityBareFrom(pair.bob.jid),org.jivesoftware.smack.packet.Message.Type.chat);
             plain.setFrom(connection.getUser());plain.setStanzaId("first-after-restart");plain.setBody("first after restart");
+            if(node!=null) {
+                java.lang.reflect.Field field=XmppPqOmemo.class.getDeclaredField("listener");field.setAccessible(true);
+                org.jivesoftware.smackx.pep.PepListener listener=(org.jivesoftware.smackx.pep.PepListener)field.get(service);
+                for(String peer:new String[]{pair.alice.jid,pair.bob.jid}) {
+                    java.util.List<? extends org.jivesoftware.smack.packet.NamedElement> items=java.util.Collections.emptyList();
+                    if(PqOmemoPep.DEVICES.equals(node)) {
+                        org.jivesoftware.smack.packet.StandardExtensionElement devices=org.jivesoftware.smack.packet.StandardExtensionElement.builder("devices",XmppPqOmemo.NS)
+                            .addElement(org.jivesoftware.smack.packet.StandardExtensionElement.builder("device",XmppPqOmemo.NS).addAttribute("id",Integer.toString(peer.equals(pair.alice.jid)?pair.alice.id:pair.bob.id)).build()).build();
+                        items=java.util.Collections.singletonList(new org.jivesoftware.smackx.pubsub.PayloadItem<>("current",devices));
+                    }
+                    org.jivesoftware.smackx.pubsub.EventElement event=new org.jivesoftware.smackx.pubsub.EventElement(org.jivesoftware.smackx.pubsub.EventElementType.items,
+                        new org.jivesoftware.smackx.pubsub.ItemsExtension(org.jivesoftware.smackx.pubsub.ItemsExtension.ItemsElementType.items,node,items));
+                    listener.eventReceived(org.jxmpp.jid.impl.JidCreate.entityBareFrom(peer),event,new org.jivesoftware.smack.packet.Message());
+                }
+            }
             long start=System.nanoTime();
             java.util.concurrent.Future<org.jivesoftware.smack.packet.Message> send=task.submit(()->{sending.set(Thread.currentThread());return service.encrypt(plain);});
             org.jivesoftware.smack.packet.Message wire=send.get(350,java.util.concurrent.TimeUnit.MILLISECONDS);
             System.out.printf("First send with persisted session and no memory cache: %.2f ms%n",(System.nanoTime()-start)/1e6);
             assertEquals("first after restart",pair.receive(pair.bob,pair.alice,wire).getBody());
+            if(node!=null) {
+                java.io.File image=java.io.File.createTempFile("ratchet-media", ".png");
+                try {
+                    java.nio.file.Files.write(image.toPath(),new byte[]{1,2,3});
+                    FileShare sharing=FileShare.describe(FileLink.parse("aesgcm://files.example.org/photo#"+String.join("",java.util.Collections.nCopies(88,"a"))),image,"photo.png","image/png");
+                    plain.setStanzaId("media-after-notification");plain.setBody(sharing.body(""));sharing.addTo(plain,plain.getBody());
+                    org.jivesoftware.smack.packet.Message media=task.submit(()->service.encrypt(plain)).get(350,java.util.concurrent.TimeUnit.MILLISECONDS);
+                    FileShare received=FileShare.from(pair.receive(pair.bob,pair.alice,media));
+                    assertNotNull(received);assertTrue(received.link.encrypted());assertEquals("photo.png",received.name);
+                } finally {image.delete();}
+            }
         } finally {release.countDown();task.shutdownNow();}
     }
     @Test void closingDuringDiscoveryCannotRepopulateTheCache() throws Exception {
