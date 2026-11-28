@@ -187,3 +187,42 @@ libraries match 0.2.197 byte for byte; the wallet and Signal libraries have the
 same ELF build IDs and `.text`/`.rodata`/`.data` sections, differing only in debug
 packaging. The delivered APK retains the original signing certificate. No real
 account identity or physical phone was changed for these checks.
+
+## Sending latency and discovery
+
+Fingerprint discovery fetches and verifies public bundles outside the ratchet
+monitor. Only cache updates and durable device observations acquire that monitor.
+An established-session send can therefore proceed while the security UI refreshes
+fingerprints. A peer cache epoch fences responses invalidated by PEP notifications,
+reinitialization or close. Explicit refreshes still bypass the one-minute cache.
+Confirmed absence is cached for that minute; malformed bundles and request failures
+invalidate an older cached bundle and still fail closed. Existing pinned sessions
+can use confirmed-missing prekeys, as before; an absent bundle cannot start a session.
+
+This preserves the orphan-device fix from `4736f7edd` and conversation/own-device
+blind-trust fixes from `ce56ff30c` and `36c20cd02`. Ratchet persistence, explicit
+blocks, expected-fingerprint approval and payload authentication are unchanged.
+The original concurrency regression times out against the prior implementation;
+with discovery stalled, the updated host-JNI test sends in about 1.4ms. Five latency
+tests, 27 native/server tests and three interoperability tests passed locally. These
+host measurements do not substitute for the final APK emulator gate or phone timing.
+
+The native message store also indexes scoped stanza reply IDs and media batch
+position. Schema 39 backfills these indices without changing reply author/direction
+matching, correction handling or ambiguous-ID rejection. A normal column stores
+the stanza suffix so this query does not depend on SQLite expression-index support.
+
+Established sends now try fingerprint-bound, unblocked ratchets before key discovery,
+including the first send after recreating the service with empty memory caches.
+A known current device list is honored; otherwise previously observed devices
+are used only when every included device has a matching trusted session. New or
+unusable sessions take the discovery path. Successful sends schedule coalesced,
+one-minute background refreshes. PEP invalidations and failed explicit discovery
+require fresh keys. A local cryptographic failure can trigger one fresh-key retry
+before any stanza is transmitted; uncertain delivery is never retried as plaintext.
+The empty-cache host regression sends and decrypts in 2.02ms while PEP is stalled.
+
+The verified active device lists are persisted beside the local ratchets. Own-device
+copies require a previously verified list, including a confirmed empty list;
+unknown own devices are never inferred to be absent. PEP notifications invalidate
+that persisted list. These are local encrypted records, with no new wire metadata.

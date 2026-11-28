@@ -35,7 +35,7 @@ final class MonogramStore extends SQLiteOpenHelper {
     private final java.util.Map<Long,java.util.Map<Long,String>> mentionNamesCache=new java.util.HashMap<>();
     private final java.util.Map<Long, com.negzero.monogram.xmpp.XmppProfile> profileCache = new java.util.HashMap<>();
     MonogramStore(int account) { this(ApplicationLoader.applicationContext, "monogram-" + account + ".db");this.account=account; }
-    MonogramStore(Context context, String name) { super(context, name, null, 36); storeContext = context; database = new java.io.File(name).getName(); }
+    MonogramStore(Context context, String name) { super(context, name, null, 39); storeContext = context; database = new java.io.File(name).getName(); }
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE peers (id INTEGER PRIMARY KEY AUTOINCREMENT, jid TEXT NOT NULL UNIQUE)");
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, peer INTEGER NOT NULL, stanza TEXT NOT NULL, body TEXT NOT NULL, encrypted INTEGER NOT NULL, outgoing INTEGER NOT NULL, time INTEGER NOT NULL, UNIQUE(peer,stanza,outgoing))");
@@ -50,7 +50,7 @@ final class MonogramStore extends SQLiteOpenHelper {
         addLocalNames(db);
         addStickerHints(db);
         addLinkPreviews(db);
-        MonogramSavedTags.create(db);addForwardedMetadata(db);MonogramLegacyCaptions.create(db);addRosterContacts(db);addMixChannels(db);
+        MonogramSavedTags.create(db);addForwardedMetadata(db);MonogramLegacyCaptions.create(db);addRosterContacts(db);addMixChannels(db);addMessageFailures(db);addReplyLookupIndex(db);addFastMessageLookups(db);
     }
     synchronized boolean linkLegacyCaption(int parent,int companion,boolean placeholder) {
         return MonogramLegacyCaptions.link(getWritableDatabase(),parent,companion,placeholder);
@@ -200,7 +200,7 @@ final class MonogramStore extends SQLiteOpenHelper {
     }
     private static int namespace(XmppMessage message) { return message.encryption.ordinal() >= 2 ? message.encryption.ordinal() : 0; }
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        if (newVersion != 36 || oldVersion < 1 || oldVersion > 35) throw new IllegalStateException("Unknown database migration");
+        if (newVersion != 39 || oldVersion < 1 || oldVersion > 38) throw new IllegalStateException("Unknown database migration");
         if (oldVersion == 1) addMessageMetadata(db);
         else if (oldVersion == 2) db.execSQL("UPDATE message_ids SET kind='legacy-stanza' WHERE kind='stanza'");
         if (oldVersion < 4) addAttachments(db);
@@ -235,6 +235,30 @@ final class MonogramStore extends SQLiteOpenHelper {
         if(oldVersion<34)addRosterContacts(db);
         if(oldVersion<35)addMixChannels(db);
         if(oldVersion<36)MonogramPolls.create(db);
+        if(oldVersion<37)addMessageFailures(db);
+        if(oldVersion<38)addReplyLookupIndex(db);
+        if(oldVersion<39)addFastMessageLookups(db);
+    }
+    private static void addFastMessageLookups(SQLiteDatabase db) {
+        // A stored suffix supports indexed reply lookup even on API23's older SQLite.
+        db.execSQL("ALTER TABLE message_ids ADD COLUMN reply_id TEXT");
+        db.execSQL("UPDATE message_ids SET reply_id=substr(value,instr(value,char(10))+1) WHERE kind='stanza' AND instr(value,char(10))>0");
+        db.execSQL("CREATE INDEX IF NOT EXISTS message_stanza_reply_lookup ON message_ids(peer,kind,reply_id,outgoing,message)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS message_batch_lookup ON messages(peer,id)");
+    }
+    private static void rememberMessageId(SQLiteDatabase db,ContentValues value) {
+        if("stanza".equals(value.getAsString("kind"))) {
+            String wire=value.getAsString("value");int separator=wire.indexOf('\n');
+            if(separator>=0)value.put("reply_id",wire.substring(separator+1));
+        }
+        db.insertWithOnConflict("message_ids",null,value,SQLiteDatabase.CONFLICT_IGNORE);
+    }
+    private static void addReplyLookupIndex(SQLiteDatabase db) {
+        // Replies do not always know direction; the primary key otherwise scans the entire room.
+        db.execSQL("CREATE INDEX IF NOT EXISTS message_ids_reply_lookup ON message_ids(peer,kind,value,message)");
+    }
+    private static void addMessageFailures(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS message_failures(message INTEGER PRIMARY KEY,detail TEXT NOT NULL,saved INTEGER NOT NULL)");
     }
     private static void addMixChannels(SQLiteDatabase db) {db.execSQL("CREATE TABLE IF NOT EXISTS mix_channels (room INTEGER PRIMARY KEY,participant_id TEXT NOT NULL)");}
     synchronized boolean isMix(long dialog) {
@@ -324,7 +348,7 @@ final class MonogramStore extends SQLiteOpenHelper {
             boolean scoped=room ? roomAuthorScoped(alias.getKey()) : alias.getKey().equals("stanza");
             ContentValues value=new ContentValues(); value.put("peer",peer); value.put("outgoing",outgoing); value.put("kind",alias.getKey());
             value.put("value",scoped ? sender+"\n"+alias.getValue() : alias.getValue()); value.put("namespace",namespace); value.put("message",id);
-            db.insertWithOnConflict("message_ids",null,value,SQLiteDatabase.CONFLICT_IGNORE);
+            rememberMessageId(db,value);
         }
         return true;
     }
@@ -704,7 +728,7 @@ final class MonogramStore extends SQLiteOpenHelper {
             for (Map.Entry<String,String> alias:message.ids.entrySet()) {
                 ContentValues identity=new ContentValues(); identity.put("peer",dialog); identity.put("outgoing",message.outgoing); identity.put("kind",alias.getKey());
                 identity.put("value",roomAuthorScoped(alias.getKey()) ? message.sender+"\n"+alias.getValue() : alias.getValue()); identity.put("namespace",message.encryption.ordinal()); identity.put("message",id);
-                db.insertWithOnConflict("message_ids",null,identity,SQLiteDatabase.CONFLICT_IGNORE);
+                rememberMessageId(db,identity);
             }
             reads.remember(id,message);
             if(message.attachment!=null) {
@@ -1010,7 +1034,7 @@ final class MonogramStore extends SQLiteOpenHelper {
                 ContentValues identity = new ContentValues(); identity.put("peer", peer); identity.put("outgoing", message.outgoing);
                 identity.put("kind", alias.getKey()); identity.put("value", aliasValue(message, alias)); identity.put("message", id);
                 identity.put("namespace",namespace(message));
-                db.insertWithOnConflict("message_ids", null, identity, SQLiteDatabase.CONFLICT_IGNORE);
+                rememberMessageId(db,identity);
             }
             rememberFingerprint(db,id,message.readable,protocol(message),message.senderFingerprint);
             changed|=MonogramFormatting.remember(db,id,message.body,message.readable,message.markup,message.captionMarkup);
@@ -1449,10 +1473,17 @@ final class MonogramStore extends SQLiteOpenHelper {
             } catch (Exception invalid) { return 0; }
         }
         int found = 0;
-        String sql = "SELECT DISTINCT i.message FROM message_ids i WHERE i.peer=? AND ((i.kind='origin' AND i.value=?) OR (i.kind='stanza' AND instr(i.value,char(10))>0 AND substr(i.value,instr(i.value,char(10))+1)=?))";
-        ArrayList<String> args = new ArrayList<>(); args.add(Long.toString(peer)); args.add(reply.id); args.add(reply.id);
-        if (direction != null) { sql += " AND i.outgoing=?"; args.add(Integer.toString(direction)); }
-        if (full) { sql += " AND EXISTS(SELECT 1 FROM message_senders s WHERE s.message=i.message AND s.sender=?)"; args.add(author); }
+        String condition="";
+        if(direction!=null)condition+=" AND i.outgoing=?";
+        if(full)condition+=" AND EXISTS(SELECT 1 FROM message_senders s WHERE s.message=i.message AND s.sender=?)";
+        String sql="SELECT i.message FROM message_ids i WHERE i.peer=? AND i.kind='origin' AND i.value=?"+condition
+                +" UNION SELECT i.message FROM message_ids i WHERE i.peer=? AND i.kind='stanza' AND i.reply_id=?"+condition;
+        ArrayList<String> args=new ArrayList<>();
+        for(int lookup=0;lookup<2;lookup++) {
+            args.add(Long.toString(peer));args.add(reply.id);
+            if(direction!=null)args.add(Integer.toString(direction));
+            if(full)args.add(author);
+        }
         try (Cursor c = getReadableDatabase().rawQuery(sql, args.toArray(new String[0]))) {
             while (c.moveToNext()) { if (found != 0 && found != c.getInt(0)) return 0; found = c.getInt(0); }
         }

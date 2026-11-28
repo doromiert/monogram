@@ -14,6 +14,32 @@ import org.telegram.tgnet.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest=Config.NONE,sdk=36,application=android.app.Application.class,shadows=MonogramMessageRegressionTest.Device.class)
 public class MonogramMediaCounterTest {
+    @Test public void replyLookupUsesCoveringIndexAfterExistingDatabaseUpgrade() throws Exception {
+        Context context=RuntimeEnvironment.getApplication();ApplicationLoader.applicationContext=context;
+        String name="reply-performance.db";context.deleteDatabase(name);
+        try(MonogramStore store=new MonogramStore(context,name)) {
+            android.database.sqlite.SQLiteDatabase db=store.getWritableDatabase();
+            db.beginTransaction();
+            try(android.database.sqlite.SQLiteStatement insert=db.compileStatement("INSERT INTO message_ids(peer,outgoing,kind,value,message,namespace) VALUES(-1,?,'mam',?,?,1)")) {
+                for(int i=1;i<=12000;i++) {insert.bindLong(1,i%2);insert.bindString(2,"archive-"+i);insert.bindLong(3,i);insert.executeInsert();}
+                db.setTransactionSuccessful();
+            } finally {db.endTransaction();}
+            db.execSQL("CREATE TABLE old_message_ids AS SELECT peer,outgoing,kind,value,message,namespace FROM message_ids");
+            db.execSQL("DROP TABLE message_ids");db.execSQL("ALTER TABLE old_message_ids RENAME TO message_ids");db.setVersion(37);
+        }
+        try(MonogramStore store=new MonogramStore(context,name)) {
+            android.database.sqlite.SQLiteDatabase db=store.getReadableDatabase();
+            String sql="SELECT message FROM message_ids WHERE peer=? AND kind IN ('archive','mam') AND value=?";
+            try(android.database.Cursor plan=db.rawQuery("EXPLAIN QUERY PLAN "+sql,new String[]{"-1","archive-10000"})) {
+                boolean indexed=false;while(plan.moveToNext())indexed|=plan.getString(3).contains("message_ids_reply_lookup");assertTrue("Reply lookup must use its covering index",indexed);
+            }
+            long start=System.nanoTime();
+            for(int i=0;i<1000;i++)try(android.database.Cursor row=db.rawQuery(sql,new String[]{"-1","archive-"+(10000+i%100)})) {assertTrue(row.moveToFirst());assertEquals(10000+i%100,row.getInt(0));}
+            System.out.println("Indexed reply lookups1000: "+(System.nanoTime()-start)/1000000+"ms");
+            assertEquals(39,db.getVersion());
+        } finally {context.deleteDatabase(name);}
+    }
+
     @Test public void viewerCanDiscoverPhotoVideoNeighboursWithoutNetworkOrOtherChats() throws Exception {
         Context context=RuntimeEnvironment.getApplication();ApplicationLoader.applicationContext=context;
         ApplicationLoader.applicationHandler=new android.os.Handler(android.os.Looper.getMainLooper());ApplicationLoader.applicationLoaderInstance=new ApplicationLoader();

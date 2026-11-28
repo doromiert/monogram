@@ -23,6 +23,10 @@ public final class XmppPqOmemo implements AutoCloseable {
     private final SecureRandom random = new SecureRandom();
     private final Map<String,PqOmemoBundle> bundles = new ConcurrentHashMap<>();
     private final Map<String,Long> refreshed = new ConcurrentHashMap<>();
+    private final Map<String,Object> cacheEpochs = new HashMap<>();
+    private final Set<String> refreshRequired = new HashSet<>();
+    private final Set<String> backgroundPending = new HashSet<>();
+    private final Map<String,Long> backgroundRefresh = new HashMap<>();
     private final Map<String,Set<Integer>> deviceLists = new ConcurrentHashMap<>();
     private final Map<String,Long> listsRefreshed = new ConcurrentHashMap<>();
     private final java.util.concurrent.ExecutorService ownRepairs = java.util.concurrent.Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r,"PQ device announcement"); t.setDaemon(true); return t; });
@@ -40,12 +44,17 @@ public final class XmppPqOmemo implements AutoCloseable {
             String node = event.getEvent().getNode();
             if (closed || !PqOmemoPep.DEVICES.equals(node) && !PqOmemoPep.BUNDLES.equals(node)) return;
             String peer = from.toString();
-            deviceLists.remove(peer); listsRefreshed.remove(peer);
-            refreshed.keySet().removeIf(key -> key.startsWith(peer + "\n"));
-            bundles.keySet().removeIf(key -> key.startsWith(peer + "\n"));
+            synchronized (XmppPqOmemo.this) {
+                cacheEpochs.put(peer,new Object()); refreshRequired.add(peer);
+                try(PqOmemoRecords tx=device.records.begin()){tx.put(devicesKey(peer),null);tx.commit();}
+                catch(Exception failure){lastError=failure;}
+                deviceLists.remove(peer); listsRefreshed.remove(peer);
+                refreshed.keySet().removeIf(key -> key.startsWith(peer + "\n"));
+                bundles.keySet().removeIf(key -> key.startsWith(peer + "\n"));
+            }
             if (ready && peer.equals(device.jid) && repairPending.compareAndSet(false,true)) {
                 try { ownRepairs.execute(() -> {
-                    try { synchronized(XmppPqOmemo.this) { if (ready()) pep.announce(); } }
+                    try { if (ready()) pep.announce(); }
                     catch(Exception error) { lastError = error; }
                     finally { repairPending.set(false); }
                 }); } catch(java.util.concurrent.RejectedExecutionException stopped) { repairPending.set(false); }
@@ -57,29 +66,47 @@ public final class XmppPqOmemo implements AutoCloseable {
     public boolean ready() { return ready && !closed; }
     public synchronized void initialize() throws Exception {
         if (closed) throw new IllegalStateException("PQ session closed");
-        ready = false; bundles.clear(); refreshed.clear(); deviceLists.clear(); listsRefreshed.clear();
+        ready = false; refreshRequired.clear(); backgroundPending.clear(); backgroundRefresh.clear(); cacheEpochs.clear(); bundles.clear(); refreshed.clear(); deviceLists.clear(); listsRefreshed.clear();
         pep.initialize(device.prepare());
         ServiceDiscoveryManager disco = ServiceDiscoveryManager.getInstanceFor(connection);
         for (String feature : new String[]{NS,PqOmemoPep.DEVICES + "+notify",PqOmemoPep.BUNDLES + "+notify",NS + ":pqxdh",NS + ":spqr",NS + ":bundle-v4",NS + ":kex-auth"}) disco.addFeature(feature);
         ready = true; connection.sendStanza(new Presence(Presence.Type.available));
     }
     private PqOmemoBundle bundle(String peer,int id,boolean force,String conversation) throws Exception {
-        String key = peer + "\n" + id; Long time = refreshed.get(key);
-        PqOmemoBundle cached = bundles.get(key);
-        if (!force && cached != null && time != null && System.nanoTime() - time < java.util.concurrent.TimeUnit.MINUTES.toNanos(1)) {
-            device.trustAutomatically(peer,id,cached,conversation);
-            return cached;
+        String key = peer + "\n" + id; final Object epoch;
+        synchronized (this) {
+            requireReady(); epoch=cacheEpochs.computeIfAbsent(peer,k -> new Object());
+            Long time=refreshed.get(key);
+            if (!force && time != null && System.nanoTime()-time < java.util.concurrent.TimeUnit.MINUTES.toNanos(1)) {
+                PqOmemoBundle cached=bundles.get(key);
+                if(cached!=null)device.trustAutomatically(peer,id,cached,conversation);
+                return cached;
+            }
         }
-        bundles.remove(key);refreshed.remove(key);
-        StandardExtensionElement xml = pep.item(peer,PqOmemoPep.BUNDLES,Integer.toString(id));
-        if (xml == null)return null;
-        PqOmemoBundle found = PqOmemoBundle.parse(xml); device.observe(peer,id,found,conversation);
-        bundles.put(key,found); refreshed.put(key,System.nanoTime()); return found;
+        // Network and signature validation must not hold the ratchet monitor.
+        final PqOmemoBundle found;
+        try {
+            StandardExtensionElement xml=pep.item(peer,PqOmemoPep.BUNDLES,Integer.toString(id));
+            found=xml==null ? null : PqOmemoBundle.parse(xml);
+        } catch(Exception failure) {
+            synchronized(this) {
+                if(cacheEpochs.get(peer)==epoch) {bundles.remove(key);refreshed.remove(key);refreshRequired.add(peer);}
+            }
+            throw failure;
+        }
+        synchronized (this) {
+            requireReady();
+            if(cacheEpochs.get(peer)!=epoch)throw new java.security.GeneralSecurityException("PQ keys changed during discovery; retry");
+            if(found==null)bundles.remove(key);
+            else {device.observe(peer,id,found,conversation);bundles.put(key,found);}
+            // Cache only confirmed absence; transport/authentication failures never reach here.
+            refreshed.put(key,System.nanoTime());return found;
+        }
     }
-    public synchronized List<PqOmemoDevice.Fingerprint> discover(String peer) throws Exception {
+    public List<PqOmemoDevice.Fingerprint> discover(String peer) throws Exception {
         return discover(peer,null);
     }
-    public synchronized List<PqOmemoDevice.Fingerprint> discover(String peer,String conversation) throws Exception {
+    public List<PqOmemoDevice.Fingerprint> discover(String peer,String conversation) throws Exception {
         if (conversation != null) conversation = PqOmemoDevice.bare(conversation);
         requireReady(); peer = PqOmemoDevice.bare(peer);
         Set<Integer> active = new LinkedHashSet<>(devices(peer,true));
@@ -88,14 +115,28 @@ public final class XmppPqOmemo implements AutoCloseable {
         }
         List<PqOmemoDevice.Fingerprint> result = new ArrayList<>();
         for (PqOmemoDevice.Fingerprint key : device.fingerprints(peer,conversation)) result.add(key.withActive(active.contains(key.device)));
+        synchronized(this) {refreshRequired.remove(peer);}
         return result;
     }
     private Set<Integer> devices(String peer,boolean force) throws Exception {
-        Long time = listsRefreshed.get(peer); Set<Integer> cached = deviceLists.get(peer);
-        if (!force && cached != null && time != null && System.nanoTime() - time < java.util.concurrent.TimeUnit.MINUTES.toNanos(1)) return cached;
-        Set<Integer> found = new LinkedHashSet<>(pep.devices(peer));
-        if (found.size() > 128) throw new java.security.GeneralSecurityException("Experimental PQ device list exceeds its supported limit");
-        deviceLists.put(peer,found); listsRefreshed.put(peer,System.nanoTime()); return found;
+        final Object epoch;
+        synchronized (this) {
+            requireReady();epoch=cacheEpochs.computeIfAbsent(peer,k -> new Object());
+            Long time=listsRefreshed.get(peer);Set<Integer> cached=deviceLists.get(peer);
+            if(!force && cached!=null && time!=null && System.nanoTime()-time < java.util.concurrent.TimeUnit.MINUTES.toNanos(1))return cached;
+        }
+        Set<Integer> found=new LinkedHashSet<>(pep.devices(peer));
+        if(found.size()>128)throw new java.security.GeneralSecurityException("Experimental PQ device list exceeds its supported limit");
+        synchronized (this) {
+            requireReady();
+            if(cacheEpochs.get(peer)!=epoch)throw new java.security.GeneralSecurityException("PQ devices changed during discovery; retry");
+            try(PqOmemoRecords tx=device.records.begin()) {
+                java.nio.ByteBuffer bytes=java.nio.ByteBuffer.allocate(4+4*found.size());bytes.putInt(1);
+                for(int id:found)bytes.putInt(id);byte[] encoded=bytes.array();
+                if(!java.util.Arrays.equals(encoded,tx.get(devicesKey(peer)))){tx.put(devicesKey(peer),encoded);tx.commit();}
+            }
+            deviceLists.put(peer,found);listsRefreshed.put(peer,System.nanoTime());return found;
+        }
     }
     private boolean hasTrustedSession(String peer,int id) throws Exception {
         SignalProtocolAddress address=PqOmemoDevice.remote(peer,id);
@@ -105,10 +146,57 @@ public final class XmppPqOmemo implements AutoCloseable {
                     && tx.get("blocked/"+PqOmemoSignalStore.peer(address))==null && device.store(tx).containsSession(address);
         }
     }
-    private List<PqOmemoMessage.Target> targets(Collection<String> peers,String conversation) throws Exception {
+    private static String devicesKey(String peer) {
+        return "cached-devices/"+Base64.getUrlEncoder().withoutPadding().encodeToString(peer.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+    private Set<Integer> rememberedDevices(String peer) throws Exception {
+        try(PqOmemoRecords tx=device.records.begin()) {
+            byte[] encoded=tx.get(devicesKey(peer));if(encoded==null)return null;
+            if(encoded.length<4 || encoded.length>516 || encoded.length%4!=0)throw new java.security.GeneralSecurityException("Invalid cached PQ device list");
+            java.nio.ByteBuffer bytes=java.nio.ByteBuffer.wrap(encoded);
+            if(bytes.getInt()!=1)throw new java.security.GeneralSecurityException("Invalid cached PQ device list");
+            Set<Integer> ids=new TreeSet<>();while(bytes.hasRemaining()){int id=bytes.getInt();if(id<=0 || !ids.add(id))throw new java.security.GeneralSecurityException("Invalid cached PQ device list");}
+            return ids;
+        }
+    }
+    private List<PqOmemoMessage.Target> sessionTargets(String peer,String conversation) throws Exception {
+        if(refreshRequired.contains(peer))return null;
+        Map<Integer,PqOmemoDevice.Fingerprint> known=new TreeMap<>();
+        for(PqOmemoDevice.Fingerprint key:device.fingerprints(peer,conversation))known.put(key.device,key);
+        Set<Integer> ids=deviceLists.get(peer);
+        if(ids==null)ids=rememberedDevices(peer);
+        if(ids==null && peer.equals(device.jid))return null;
+        if(ids==null)ids=known.keySet();
+        List<PqOmemoMessage.Target> result=new ArrayList<>();
+        for(int id:ids) {
+            if(peer.equals(device.jid) && id==device.id)continue;
+            PqOmemoDevice.Fingerprint key=known.get(id);
+            if(key!=null && key.blocked)continue;
+            if(key==null || !key.trusted || !hasTrustedSession(peer,id))return null;
+            result.add(new PqOmemoMessage.Target(peer,id,null));
+        }
+        return result.isEmpty() && !peer.equals(device.jid) ? null : result;
+    }
+    private void refreshLater(Collection<String> peers,String conversation) {
+        for(String peer:new LinkedHashSet<>(peers)) {
+            String key=peer+"\n"+conversation;long now=System.nanoTime();
+            Long previous=backgroundRefresh.get(key);
+            if(closed || backgroundPending.contains(key) || previous!=null && now-previous<java.util.concurrent.TimeUnit.MINUTES.toNanos(1))continue;
+            if(backgroundRefresh.size()>=256)backgroundRefresh.clear();
+            backgroundRefresh.put(key,now);backgroundPending.add(key);
+            try {ownRepairs.execute(()-> {
+                try {if(ready())discover(peer,conversation);}
+                catch(Exception failure){lastError=failure;}
+                finally {synchronized(XmppPqOmemo.this){backgroundPending.remove(key);}}
+            });} catch(java.util.concurrent.RejectedExecutionException stopped){backgroundPending.remove(key);}
+        }
+    }
+    private List<PqOmemoMessage.Target> targets(Collection<String> peers,String conversation,boolean cached) throws Exception {
         List<PqOmemoMessage.Target> result = new ArrayList<>();
         for (String peer : new LinkedHashSet<>(peers)) {
             peer = PqOmemoDevice.bare(peer); int count = 0,missing = 0;
+            List<PqOmemoMessage.Target> sessions=cached ? sessionTargets(peer,conversation) : null;
+            if(sessions!=null){result.addAll(sessions);continue;}
             for (int id : new TreeSet<>(devices(peer,false))) if (!peer.equals(device.jid) || id != device.id) {
                 SignalProtocolAddress address = PqOmemoDevice.remote(peer,id);
                 try (PqOmemoRecords tx = device.records.begin()) {
@@ -119,6 +207,7 @@ public final class XmppPqOmemo implements AutoCloseable {
                 if(keys==null && !hasTrustedSession(peer,id)) { missing++;continue; }
                 result.add(new PqOmemoMessage.Target(peer,id,keys)); count++;
             }
+            refreshRequired.remove(peer);
             if (count == 0 && !peer.equals(device.jid)) throw new java.security.GeneralSecurityException(missing>0
                     ? "Recipient PQ encryption keys are unavailable; they need to reconnect and republish their keys"
                     : "Contact has no unblocked experimental PQ devices");
@@ -132,7 +221,23 @@ public final class XmppPqOmemo implements AutoCloseable {
     synchronized Message encrypt(Message plaintext,Collection<String> recipients) throws Exception {
         requireReady();
         Message wire = new Message(plaintext.getTo(),plaintext.getType()); wire.setFrom(plaintext.getFrom()); wire.setStanzaId(plaintext.getStanzaId());
-        wire.addExtension(PqOmemoMessage.encrypt(device,plaintext,targets(recipients,plaintext.getTo().asBareJid().toString()),random));
+        String conversation=plaintext.getTo().asBareJid().toString();
+        StandardExtensionElement encrypted;
+        try {encrypted=PqOmemoMessage.encrypt(device,plaintext,targets(recipients,conversation,true),random);}
+        catch(Exception failed) {
+            if(!(failed instanceof java.security.GeneralSecurityException) && !failed.getClass().getName().startsWith("org.signal.libsignal.protocol."))throw failed;
+            // No stanza was transmitted and the ratchet transaction rolled back: one fresh-key recovery.
+            for(String peer:recipients) {
+                cacheEpochs.put(peer,new Object());refreshRequired.add(peer);
+                deviceLists.remove(peer);listsRefreshed.remove(peer);
+                refreshed.keySet().removeIf(key->key.startsWith(peer+"\n"));
+                bundles.keySet().removeIf(key->key.startsWith(peer+"\n"));
+            }
+            try {encrypted=PqOmemoMessage.encrypt(device,plaintext,targets(recipients,conversation,false),random);}
+            catch(Exception retry){retry.addSuppressed(failed);throw retry;}
+        }
+        wire.addExtension(encrypted);
+        refreshLater(recipients,conversation);
         wire.addExtension(StandardExtensionElement.builder("store","urn:xmpp:hints").build()); return wire;
     }
     public static final class Received {
@@ -184,8 +289,12 @@ public final class XmppPqOmemo implements AutoCloseable {
     public String ownFingerprint() throws Exception {
         try (PqOmemoRecords tx = device.records.begin()) { return PqOmemoBundle.fingerprint(device.store(tx).getIdentityKeyPair().getPublicKey().serialize(),device.pq(tx).getPublicKey().serialize()); }
     }
-    public synchronized void replenish() throws Exception { requireReady(); pep.publishBundle(device.prepare()); }
-    public synchronized void replenishIfNeeded() throws Exception {
+    public void replenish() throws Exception {
+        final PqOmemoBundle bundle;
+        synchronized(this) {requireReady();bundle=device.prepare();}
+        pep.publishBundle(bundle);
+    }
+    public void replenishIfNeeded() throws Exception {
         boolean shortfall;
         try (PqOmemoRecords tx = device.records.begin()) {
             int kem = 0; for (String key : tx.keys("kem/")) if (tx.get("last-resort/" + key.substring(4)) == null) kem++;
@@ -194,5 +303,5 @@ public final class XmppPqOmemo implements AutoCloseable {
         if (shortfall) replenish();
     }
     private void requireReady() { if (!ready()) throw new IllegalStateException("Experimental PQ OMEMO is not initialized"); }
-    @Override public synchronized void close() { closed = true; ready = false; ownRepairs.shutdownNow(); PepManager.getInstanceFor(connection).removePepListener(listener); bundles.clear(); refreshed.clear(); deviceLists.clear(); listsRefreshed.clear(); }
+    @Override public synchronized void close() { closed = true; ready = false; ownRepairs.shutdownNow(); PepManager.getInstanceFor(connection).removePepListener(listener); refreshRequired.clear(); backgroundPending.clear(); backgroundRefresh.clear(); cacheEpochs.clear(); bundles.clear(); refreshed.clear(); deviceLists.clear(); listsRefreshed.clear(); }
 }
