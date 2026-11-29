@@ -18,6 +18,12 @@ import org.telegram.tgnet.TLRPC;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest=Config.NONE,sdk=36,application=android.app.Application.class)
 public class MonogramLinkPreviewsTest {
+    @Test public void titleOnlyAndDuplicatedMetadataDoNotCreateEmptyCards() {
+        assertFalse(MonogramLinkPreviews.usefulMetadata(MonogramLinkPreviews.metadata("<title>Blade0</title>")));
+        assertFalse(MonogramLinkPreviews.usefulMetadata(MonogramLinkPreviews.metadata("<meta property='og:title' content='Blade0'><meta property='og:description' content='Blade0'>")));
+        assertTrue(MonogramLinkPreviews.usefulMetadata(MonogramLinkPreviews.metadata("<title>Article</title><meta name='description' content='A useful summary'>")));
+        assertTrue(MonogramLinkPreviews.usefulMetadata(MonogramLinkPreviews.metadata("<meta property='og:title' content='Photo'><meta property='og:image' content='/photo.jpg'>")));
+    }
     private Context context;private MonogramStore store;private long self,peer;
     @Before public void setup() {
         context=RuntimeEnvironment.getApplication();ApplicationLoader.applicationContext=context;
@@ -26,7 +32,7 @@ public class MonogramLinkPreviewsTest {
     }
     @After public void cleanup() { store.close();context.deleteDatabase("previews.db"); }
     private TLRPC.TL_webPage page(String url) {
-        TLRPC.TL_webPage page=new TLRPC.TL_webPage();page.id=9;page.flags=4;page.url=url;page.display_url="example.org";page.title="Preview";return page;
+        TLRPC.TL_webPage page=new TLRPC.TL_webPage();page.id=9;page.flags=4|8;page.url=url;page.display_url="example.org";page.title="Preview";page.description="A useful summary";return page;
     }
     private void rejectUrl(String url) throws Exception {
         try { MonogramPreviewHttp.safeUrl(url);fail("Unsafe URL accepted: "+url); } catch(IOException expected) {}
@@ -158,7 +164,10 @@ public class MonogramLinkPreviewsTest {
     @Test public void schema27MigrationPreservesMessagesAndAddsEmptyPreviewCache() throws Exception {
         int currentVersion=store.getReadableDatabase().getVersion();
         int id=store.save(MessageFixture.replyMessage("preserve","preserve",null,"Keep me",true,false,100000,"phone",true,null));
-        store.getWritableDatabase().execSQL("DROP TABLE link_previews");store.getWritableDatabase().execSQL("DROP TABLE IF EXISTS saved_message_tags");store.getWritableDatabase().execSQL("DROP TABLE IF EXISTS saved_tag_names");store.getWritableDatabase().setVersion(27);store.close();store=new MonogramStore(context,"previews.db");
+        store.getWritableDatabase().execSQL("DROP TABLE link_previews");store.getWritableDatabase().execSQL("DROP TABLE IF EXISTS saved_message_tags");store.getWritableDatabase().execSQL("DROP TABLE IF EXISTS saved_tag_names");
+        store.getWritableDatabase().execSQL("DROP INDEX IF EXISTS message_stanza_reply_lookup");
+        store.getWritableDatabase().execSQL("ALTER TABLE message_ids DROP COLUMN reply_id");
+        store.getWritableDatabase().setVersion(27);store.close();store=new MonogramStore(context,"previews.db");
         assertEquals(currentVersion,store.getReadableDatabase().getVersion());assertEquals("Keep me",store.getMessage(id,self).message);assertFalse(store.linkPreviewFresh("https://example.org/",0));
     }
     @Test public void keepsDirectMediaRedirectsAndSignedVideoUrlsWithoutAcceptingHtmlPlayers() throws Exception {

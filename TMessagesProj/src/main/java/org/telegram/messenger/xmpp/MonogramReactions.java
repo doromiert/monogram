@@ -90,7 +90,7 @@ final class MonogramReactions {
         String actor="jid:"+message.sender.split("/",2)[0];
         try(Cursor c=store.getReadableDatabase().rawQuery("SELECT 1 FROM reaction_events WHERE peer=? AND actor=? AND wire=? AND protocol=?",new String[]{Long.toString(peer),actor,wire,Integer.toString(message.encryption.ordinal())})) { return c.moveToFirst(); }
     }
-    private int resolve(long peer,String target) {
+    int resolve(long peer,String target) {
         String sql=peer<0 ? "i.kind='archive' AND i.value=?"
                 : "((i.kind='origin' AND i.value=?) OR (i.kind='stanza' AND substr(i.value,instr(i.value,char(10))+1)=?))";
         String[] args=peer<0 ? new String[]{Long.toString(peer),target} : new String[]{Long.toString(peer),target,target};

@@ -20,6 +20,7 @@ public final class MonogramChatBehaviorActivity extends MonogramSettingsActivity
         items.add(UItem.asButton(15,"Quick replies"));
         items.add(UItem.asShadow("Create reusable replies stored on this device. They are sent as ordinary messages and do not require a subscription."));
         items.add(UItem.asHeader("Appearance"));
+        items.add(UItem.asCheck(25,"Show Contacts tab").setChecked(MonogramUiPreferences.showContactsTab(currentAccount)));
         items.add(UItem.asButton(17,"Folder tabs",new String[]{"Names only","Icons only","Icons and names"}[org.telegram.messenger.xmpp.MonogramFolderIcons.displayMode(currentAccount)]));
         items.add(UItem.asButton(20,"Avatar corners",MonogramUiPreferences.avatarCorners(currentAccount)==28?"Round":MonogramUiPreferences.avatarCorners(currentAccount)==0?"Square":Integer.toString(MonogramUiPreferences.avatarCorners(currentAccount))));
         items.add(UItem.asCheck(18,"Center home title").setChecked(MonogramUiPreferences.centerHomeTitle(currentAccount)));
@@ -63,6 +64,10 @@ public final class MonogramChatBehaviorActivity extends MonogramSettingsActivity
                 : org.telegram.messenger.R.string.MonogramMapsOsmInfo)));
     }
     @Override protected void onClick(UItem item,View view,int position,float x,float y) {
+        if(item.id==25) {
+            MonogramUiPreferences.setShowContactsTab(currentAccount,!MonogramUiPreferences.showContactsTab(currentAccount));
+            listView.adapter.update(true);if(parentLayout!=null) parentLayout.rebuildFragments(0);return;
+        }
         if(item.id==24) {
             android.content.Context context=org.telegram.messenger.ApplicationLoader.applicationContext;
             org.telegram.messenger.MonogramMaps.previewsEnabled(context,!org.telegram.messenger.MonogramMaps.previewsEnabled(context));listView.adapter.update(true);return;

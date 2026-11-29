@@ -98,7 +98,12 @@ public final class MonogramController {
     private final java.util.Map<String, long[]> roomTypingPeers = new java.util.concurrent.ConcurrentHashMap<>();
     private volatile long mediaHistoryPeer;
     private int retrySeconds = 3;
-    private final Runnable retryConnection = this::restore;
+    private final Runnable retryConnection = this::networkChanged;
+    private final java.util.concurrent.ConcurrentHashMap<Integer,SearchRequest> searchRequests=new java.util.concurrent.ConcurrentHashMap<>();
+    private static final class SearchRequest {
+        final int token;final long owner;final TLRPC.TL_messages_search query;final RequestDelegate callback;
+        SearchRequest(int token,long owner,TLRPC.TL_messages_search query,RequestDelegate callback) {this.token=token;this.owner=owner;this.query=query;this.callback=callback;}
+    }
     private final Runnable scheduledWake = this::drainScheduledMessages;
     private final java.util.concurrent.atomic.AtomicBoolean scheduledDrainQueued=new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -1246,7 +1251,12 @@ public final class MonogramController {
     }
     private void incomingRoom(com.negzero.monogram.xmpp.XmppRoomMessage message) {
         long dialog=store.knownRoom(message.room.toString()); if(dialog==0) return;
-        if(message.reactions!=null) { publishReactions(dialog,store.reactions.save(message,self)); return; }
+        if(message.reactions!=null) {
+            int target=store.reactions.resolve(dialog,message.reactions.id);
+            TLRPC.MessageReactions before=target==0 ? null : store.reactions.snapshot(target,self);
+            publishReactions(dialog,store.reactions.save(message,self));
+            notifyReactions(dialog,target,before,!message.outgoing && !message.archived);return;
+        }
         java.util.Set<Integer> replaced=new java.util.HashSet<>();
         int id=store.saveRoom(message,self,replaced);
         applyRetractions(dialog);
@@ -2629,7 +2639,12 @@ public final class MonogramController {
     }
     private void incoming(XmppMessage message) {
         long peer = store.peer(message.peer.toString());
-        if(message.reactions!=null) { publishReactions(peer,store.reactions.save(message,self)); return; }
+        if(message.reactions!=null) {
+            int target=store.reactions.resolve(peer,message.reactions.id);
+            TLRPC.MessageReactions before=target==0 ? null : store.reactions.snapshot(target,self);
+            publishReactions(peer,store.reactions.save(message,self));
+            notifyReactions(peer,target,before,!message.outgoing && !message.archived);return;
+        }
         if (store.profile(peer) == null) refreshProfile(peer);
         final long archiveOwner = accountEpoch;
         final String archiveJid = accountJid();
@@ -3482,6 +3497,7 @@ public final class MonogramController {
                         downloadErrors.remove(id);
                         mediaInfoScanned.remove(id);
                         TLRPC.Message updated = store.getMessage(id, self);
+                        refreshNotifications(java.util.Collections.singleton(id));
                         MonogramAttachments.apply(object.messageOwner, link, path, updated.media, updated.message, filename);
                         ArrayList<TLRPC.Message> messages = new ArrayList<>(); messages.add(updated);
                         MessagesStorage.getInstance(account).putMessages(messages, false, true, false, 0, 0, 0);
@@ -3573,6 +3589,15 @@ public final class MonogramController {
             TLRPC.TL_error error=new TLRPC.TL_error();error.code=401;error.text="MONOGRAM_ACCOUNT_REQUIRED";
             if(callback!=null) Utilities.stageQueue.postRunnable(() -> callback.run(null,error));
             return;
+        }
+        if(request instanceof TLRPC.TL_messages_search) {
+            TLRPC.TL_messages_search query=(TLRPC.TL_messages_search)request;
+            long dialog=searchPeer(query.peer);
+            if(dialog!=0 && dialog!=self && query.limit>0 && !(query.filter instanceof TLRPC.TL_inputMessagesFilterPinned)) {
+                int key=token==0 ? localSendToken.getAndDecrement() : token;
+                SearchRequest pending=new SearchRequest(key,accountEpoch,query,callback);searchRequests.put(key,pending);
+                searchPage(pending);return;
+            }
         }
         if(request instanceof TLRPC.TL_messages_translateText) {
             translate(token,(TLRPC.TL_messages_translateText)request,callback);return;
@@ -3830,7 +3855,47 @@ public final class MonogramController {
                 "This will look broken outside of Monogram",android.widget.Toast.LENGTH_LONG).show());
     }
     public int queuedSendCount() { return (int)pendingSends.values().stream().filter(send -> !send.scheduled.get()).count(); }
+    private boolean currentSearch(SearchRequest pending) {
+        if(pending.owner==accountEpoch && searchRequests.get(pending.token)==pending) return true;
+        searchRequests.remove(pending.token,pending);return false;
+    }
+    private void finishSearch(SearchRequest pending,TLObject result,TLRPC.TL_error error) {
+        if(!currentSearch(pending) || !searchRequests.remove(pending.token,pending)) return;
+        if(pending.callback!=null) Utilities.stageQueue.postRunnable(() -> {if(pending.owner==accountEpoch)pending.callback.run(result,error);});
+    }
+    private void searchPage(SearchRequest pending) {
+        cacheWorker.execute(() -> {
+            if(!currentSearch(pending)) return;
+            try {
+                TLRPC.TL_messages_messagesSlice result=(TLRPC.TL_messages_messagesSlice)handle(pending.query);
+                if(result.messages.size()>=Math.min(100,pending.query.limit)) {finishSearch(pending,result,null);return;}
+                worker.execute(() -> searchOlderPage(pending,result));
+            } catch(Exception failure) {
+                TLRPC.TL_error error=new TLRPC.TL_error();error.code=500;error.text="MONOGRAM_SEARCH_FAILED: "+com.negzero.monogram.xmpp.XmppRequestException.describe(failure);
+                finishSearch(pending,null,error);
+            }
+        });
+    }
+    private void searchOlderPage(SearchRequest pending,TLObject local) {
+        if(!currentSearch(pending)) return;
+        long peer=searchPeer(pending.query.peer);ArchiveSync sync=archiveSync;
+        ArchiveTask task=sync==null ? null : sync.windows.get(peer);
+        if(sync==null || !currentArchive(sync) || task!=null && (task.complete || task.unsupported)) {finishSearch(pending,local,null);return;}
+        if(task==null || sync.pending.contains(peer) || task.searchCompletion!=null) {
+            AndroidUtilities.runOnUIThread(() -> worker.execute(() -> searchOlderPage(pending,local)),150);return;
+        }
+        task.searchCompletion=error -> {
+            if(!currentSearch(pending)) return;
+            if(error!=null) {
+                finishSearch(pending,local,null);
+                AndroidUtilities.runOnUIThread(() -> {if(pending.owner==accountEpoch)android.widget.Toast.makeText(ApplicationLoader.applicationContext,"Search stopped before all server history loaded. "+error,android.widget.Toast.LENGTH_LONG).show();});
+            } else searchPage(pending);
+        };
+        task.desired=task.loaded+1;sync.requestedPages.put(peer,task.desired);
+        sync.pending.add(peer);sync.tasks.addLast(task);nextArchivePage(sync);
+    }
     public void cancelRequest(int token) {
+        searchRequests.remove(token);
         if(storyBridge!=null) storyBridge.cancel(token);
         TranslationRequest translation=translationRequests.remove(token);if(translation!=null) translation.cancel();
         PendingSend pending=pendingSends.remove(token);
@@ -4104,6 +4169,7 @@ public final class MonogramController {
             sendWorker.execute(() -> { if(epoch==accountEpoch) upload((MonogramFileRequest)request,callback); }); return;
         }
         boolean cached = MonogramLocalFilters.supports(request)
+                || request instanceof TLRPC.TL_messages_getTopReactions || request instanceof TLRPC.TL_messages_getRecentReactions || request instanceof TLRPC.TL_messages_clearRecentReactions
                 || request instanceof TLRPC.TL_messages_updatePinnedMessage || request instanceof TLRPC.TL_messages_unpinAllMessages
                 || request instanceof TLRPC.TL_messages_sendReaction && ((TLRPC.TL_messages_sendReaction)request).peer!=null && ((TLRPC.TL_messages_sendReaction)request).peer.user_id==self
                 || request instanceof TLRPC.TL_messages_getDefaultTagReactions || request instanceof TLRPC.TL_messages_getSavedReactionTags || request instanceof TLRPC.TL_messages_updateSavedReactionTag
@@ -4256,6 +4322,29 @@ public final class MonogramController {
         final long owner=accountEpoch;
         Utilities.stageQueue.postRunnable(() -> { if(accountEpoch==owner) MessagesController.getInstance(account).processUpdates(updates,false); });
     }
+    private void notifyReactions(long peer,int id,TLRPC.MessageReactions before,boolean live) {
+        if(id==0 || store.hiddenMessage(id) || !UserConfig.getInstance(account).isClientActivated()) return;
+        TLRPC.Message target=store.getMessage(id,self);
+        java.util.List<TLRPC.MessagePeerReaction> added=MonogramReactionNotifications.added(target,before,store.reactions.snapshot(id,self),self,live);
+        if(added.isEmpty()) return;
+        long owner=accountEpoch;
+        ArrayList<TLRPC.User> users=new ArrayList<>();for(TLRPC.MessagePeerReaction reaction:added) users.add(store.user(reaction.peer_id.user_id,self));
+        String room=peer<0 ? store.roomChat(peer,self).title : null;
+        AndroidUtilities.runOnUIThread(() -> {
+            if(owner!=accountEpoch) return;
+            MessagesController.getInstance(account).putUsers(users,false);
+            ArrayList<MessageObject> notices=new ArrayList<>();
+            for(int i=0;i<added.size();i++) {
+                TLRPC.MessagePeerReaction reaction=added.get(i);String actor=org.telegram.messenger.UserObject.getUserName(users.get(i));
+                String text=org.telegram.messenger.LocaleController.formatString(org.telegram.messenger.R.string.PushReactNoText,actor,((TLRPC.TL_reactionEmoji)reaction.reaction).emoticon);
+                TLRPC.TL_message notice=new TLRPC.TL_message();notice.id=id;notice.dialog_id=peer;notice.peer_id=target.peer_id;
+                notice.from_id=reaction.peer_id;notice.flags|=256;notice.date=now();notice.message=text;
+                MessageObject object=new MessageObject(account,notice,text,room==null ? actor : room,actor,false,false,peer<0,false);
+                object.isReactionPush=true;notices.add(object);
+            }
+            org.telegram.messenger.NotificationsController.getInstance(account).processNewMessages(notices,true,true,null);
+        });
+    }
     public void reloadReactions(int id,long peer) {
         final long owner=accountEpoch;
         cacheWorker.execute(() -> { if(accountEpoch==owner) try { publishReactions(peer,java.util.Collections.singleton(id)); } catch(IllegalArgumentException ignored) {} });
@@ -4382,6 +4471,7 @@ public final class MonogramController {
     private TLObject handle(TLObject request) throws Exception { return handle(request,null); }
     private TLObject handle(TLObject request,String requiredEncryption) throws Exception { return handle(request,requiredEncryption,null); }
     private TLObject handle(TLObject request,String requiredEncryption,String pollXml) throws Exception {
+        TLObject reactionUsage=MonogramReactionUsage.handle(account,request);if(reactionUsage!=null) return reactionUsage;
         // Telegram's featured catalog is unavailable on XMPP. A successful empty
         // catalog ends the native loader's error/retry cycle without publishing packs.
         if(request instanceof TLRPC.TL_messages_getFeaturedStickers || request instanceof TLRPC.TL_messages_getFeaturedEmojiStickers)
@@ -4761,6 +4851,9 @@ public final class MonogramController {
                 changed.updates.add(new TL_update.TL_updateSavedReactionTags());return changed;
             }
             String target=store.reactions.target(send.msg_id,peer,self);
+            ArrayList<String> previousReactions=new ArrayList<>();
+            for(TLRPC.ReactionCount count:store.reactions.snapshot(send.msg_id,self).results)
+                if(count.chosen && count.reaction instanceof TLRPC.TL_reactionEmoji) previousReactions.add(((TLRPC.TL_reactionEmoji)count.reaction).emoticon);
             java.util.List<String> emojis=new java.util.ArrayList<>();
             for(TLRPC.Reaction reaction:send.reaction) {
                 if(!(reaction instanceof TLRPC.TL_reactionEmoji) || !MonogramReactions.isEmoji(((TLRPC.TL_reactionEmoji)reaction).emoticon)) throw new IllegalArgumentException("Choose a standard emoji");
@@ -4781,6 +4874,7 @@ public final class MonogramController {
                 String wire=expected.sendReactions(store.jid(peer),reactions,mode);
                 store.reactions.save(XmppMessage.sentReactions(expected.connection().getUser(),store.jid(peer),wire,reactions,mode),self);
             }
+            MonogramReactionUsage.sent(account,emojis,previousReactions);
             return reactionUpdates(peer,java.util.Collections.singleton(send.msg_id));
         }
         if (request instanceof TLRPC.TL_messages_getMessageEditData) {

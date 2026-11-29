@@ -11565,9 +11565,9 @@
     <string name="MonogramFavoriteAndRecentEmoji">Favorites and recent</string>
     <string name="MonogramSavedGifsEmpty">Save a GIF from a chat to reuse it here.</string>
     <string name="MonogramGlobalSearchHint">Chats and downloaded messages</string>
-    <string name="MonogramSearchLoadedMessages">Search downloaded messages</string>
+    <string name="MonogramSearchLoadedMessages">Search message history</string>
     <string name="MonogramSearchHistory">Search history</string>
-    <string name="MonogramSearchHistoryInfo">Search includes messages downloaded on this device. Continue loading older history from your recent messages one batch at a time, or jump to a date. Loading history does not mark the chat as read.</string>
+    <string name="MonogramSearchHistoryInfo">Search continues through older server history as needed. You can also load an older batch yourself or jump to a date. Loading history does not mark the chat as read.</string>
     <string name="MonogramLoadOlderSearch">Load up to 50 older archive entries</string>
     <string name="MonogramSearchSavedGifs">Search saved GIFs</string>
     <string name="MonogramFavoriteEmoji">Favorite emoji</string>

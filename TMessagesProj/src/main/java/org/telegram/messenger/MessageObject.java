@@ -10532,7 +10532,7 @@ public class MessageObject {
     }
 
     public static TLRPC.Document getDocument(TLRPC.Message message) {
-        if (message != null && message.rich_message != null)
+        if (message != null && message.rich_message != null && isMediaEmpty(message))
             return findVideo(message.rich_message);
         if (getMedia(message) instanceof TLRPC.TL_messageMediaWebPage) {
             return getMedia(message).webpage.document;
@@ -10556,7 +10556,7 @@ public class MessageObject {
     }
 
     public static TLRPC.Photo getPhoto(TLRPC.Message message) {
-        if (message != null && message.rich_message != null)
+        if (message != null && message.rich_message != null && isMediaEmpty(message))
             return findPhoto(message.rich_message);
         if (getMedia(message) instanceof TLRPC.TL_messageMediaWebPage) {
             return getMedia(message).webpage.photo;
@@ -10660,7 +10660,7 @@ public class MessageObject {
     }
 
     public static boolean isPhoto(TLRPC.Message message) {
-        if (message != null && message.rich_message != null)
+        if (message != null && message.rich_message != null && isMediaEmpty(message))
             return findPhoto(message.rich_message) != null;
         if (getMedia(message) instanceof TLRPC.TL_messageMediaWebPage) {
             return getMedia(message).webpage.photo instanceof TLRPC.TL_photo && !(getMedia(message).webpage.document instanceof TLRPC.TL_document);
@@ -10690,7 +10690,7 @@ public class MessageObject {
     }
 
     public static boolean isVideoMessage(TLRPC.Message message) {
-        if (message != null && message.rich_message != null)
+        if (message != null && message.rich_message != null && isMediaEmpty(message))
             return isVideoDocument(findVideo(message.rich_message));
         if (getMedia(message) != null && isVideoSticker(getMedia(message).document)) {
             return false;

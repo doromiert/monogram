@@ -99,8 +99,13 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     private static final int INDEX_CALLS = 3;
     private static final int INDEX_PROFILE = 4;
 
-    private static int indexToPosition(int index) {
-        return index > 2 ? index - 1 : index;
+    private boolean contactsTabVisible=true;
+    static int tabPosition(int index,boolean contactsVisible) {
+        int position=index > 2 ? index-1 : index;
+        return contactsVisible || position==0 ? position : index==INDEX_CONTACTS ? -1 : position-1;
+    }
+    private int indexToPosition(int index) {
+        return tabPosition(index,contactsTabVisible);
     }
 
     private static final int ANIMATOR_ID_TABS_VISIBLE = 0;
@@ -300,6 +305,12 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     @Override
     public View createView(Context context) {
+        boolean showContacts=org.telegram.messenger.xmpp.MonogramUiPreferences.showContactsTab(currentAccount);
+        if(contactsTabVisible!=showContacts) {
+            for(int position=1;position<TABS_COUNT;position++) dropFragmentAtPosition(position);
+            initialFragmentPosition=0;
+            contactsTabVisible=showContacts;
+        }
         super.createView(context);
         tabletLayout = false;
 
@@ -352,6 +363,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             tabsView.setViewVisible(view, true, false);
         }
         checkUi_callTabVisible(getUserConfig().showCallsTab, false);
+        tabsView.setViewVisible(tabs[INDEX_CONTACTS],contactsTabVisible,false);
 
         selectTab(viewPager.getCurrentPosition(), false);
 
@@ -721,12 +733,12 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
         if (viewPager != null) {
             final int currentPosition = viewPager.getCurrentPosition();
-            if (currentPosition != POSITION_CALLS_OR_SETTINGS && dropCallsFragmentAfterPageScroll) {
-                dropFragmentAtPosition(POSITION_CALLS_OR_SETTINGS);
+            if (currentPosition != indexToPosition(INDEX_CALLS) && dropCallsFragmentAfterPageScroll) {
+                dropFragmentAtPosition(indexToPosition(INDEX_CALLS));
                 dropCallsFragmentAfterPageScroll = false;
             }
-            if (currentPosition != POSITION_PROFILE) {
-                dropFragmentAtPosition(POSITION_PROFILE);
+            if (currentPosition != indexToPosition(INDEX_PROFILE)) {
+                dropFragmentAtPosition(indexToPosition(INDEX_PROFILE));
             }
             if (pendingFolderId != null && currentPosition == POSITION_CHATS && dialogsActivity != null) {
                 dialogsActivity.scrollToFolder(pendingFolderId);
@@ -756,7 +768,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     @Override
     protected int getFragmentsCount() {
-        return TABS_COUNT;
+        return contactsTabVisible ? TABS_COUNT : TABS_COUNT-1;
     }
 
     @Override
@@ -795,6 +807,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     @Override
     protected BaseFragment createBaseFragmentAt(int position) {
+        if(!contactsTabVisible && position>0) position++;
         if (position == POSITION_CONTACTS) {
             Bundle args = new Bundle();
             args.putBoolean("needPhonebook", true);
@@ -985,12 +998,12 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         } else if (id == NotificationCenter.callTabsVisibleToggled) {
             final boolean callTabsVisible = getUserConfig().showCallsTab;
             checkUi_callTabVisible(callTabsVisible, true);
-            if (viewPager != null && viewPager.getCurrentPosition() == POSITION_CALLS_OR_SETTINGS) {
+            if (viewPager != null && viewPager.getCurrentPosition() == indexToPosition(INDEX_CALLS)) {
                 viewPager.scrollToPosition(POSITION_CHATS);
                 selectTab(POSITION_CHATS, true);
                 dropCallsFragmentAfterPageScroll = true;
             } else {
-                dropFragmentAtPosition(POSITION_CALLS_OR_SETTINGS);
+                dropFragmentAtPosition(indexToPosition(INDEX_CALLS));
             }
         } else if (id == NotificationCenter.mainUserInfoChanged) {
             if (tabs != null && tabs[INDEX_PROFILE] != null) {
@@ -1049,7 +1062,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         }
 
         final float animatedPosition = viewPager.getPositionAnimated();
-        final float isProfile = 1f - MathUtils.clamp(Math.abs(POSITION_PROFILE - animatedPosition), 0, 1);
+        final float isProfile = 1f - MathUtils.clamp(Math.abs(indexToPosition(INDEX_PROFILE) - animatedPosition), 0, 1);
         final float hide = 1f - AndroidUtilities.getNavigationBarThirdButtonsFactor(0, 1f, navigationBarHeight);
         float alpha = org.telegram.utils.settings.MonogramAppearance.bottomNavigation.get()!=2?0:(1f - isProfile * hide) * animatorTabsVisible.getFloatValue();
         if (tabletLayout) {

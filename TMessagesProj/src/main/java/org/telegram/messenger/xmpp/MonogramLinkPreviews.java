@@ -108,6 +108,12 @@ public final class MonogramLinkPreviews {
             });
         }); } catch(RejectedExecutionException busy) { pending.remove(id); }
     }
+    static boolean usefulMetadata(Map<String,String> fields) {
+        String title=fields.getOrDefault("og:title",fields.getOrDefault("title","")).trim();
+        String description=fields.getOrDefault("og:description",fields.getOrDefault("description","")).trim();
+        return !title.isEmpty() && (!description.isEmpty() && !description.equalsIgnoreCase(title)
+                || !fields.getOrDefault("og:image","").isEmpty() || !fields.getOrDefault("og:video",fields.getOrDefault("og:video:url",fields.getOrDefault("og:video:secure_url",""))).isEmpty());
+    }
     private TLRPC.WebPage fetch(String url,BooleanSupplier allowed) throws Exception {
         URI pageUrl=MonogramPreviewHttp.safeUrl(url);Map<String,String> fields=null;
         String metadataUrl=youtubeMetadataUrl(pageUrl);
@@ -130,7 +136,7 @@ public final class MonogramLinkPreviews {
             if(!response.type.toLowerCase(Locale.ROOT).startsWith("application/json")) throw new IOException("Not video metadata");
             fields=youtubeMetadata(new String(response.bytes,StandardCharsets.UTF_8));
         }
-        if(fields==null) throw new IOException("No preview metadata");
+        if(fields==null || !usefulMetadata(fields)) throw new IOException("No useful preview metadata");
         TLRPC.TL_webPage page=new TLRPC.TL_webPage();page.id=identifier(url);page.url=pageUrl.toASCIIString();page.display_url=pageUrl.getHost();page.hash=0;
         page.type=previewType(fields,metadataUrl!=null);page.flags=1;page.site_name=fields.getOrDefault("og:site_name",page.display_url);page.flags|=2;
         page.title=fields.getOrDefault("og:title",fields.getOrDefault("title",""));if(!page.title.isEmpty()) page.flags|=4;

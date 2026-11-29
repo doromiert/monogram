@@ -523,10 +523,9 @@ public class ConnectionsManager extends BaseController {
             }
             if (lastPauseTime != 0 && System.currentTimeMillis() - lastPauseTime > 5000) {
                 getContactsController().checkContacts();
-                org.telegram.messenger.xmpp.MonogramController.get(currentAccount).networkChanged();
             }
             lastPauseTime = 0;
-            org.telegram.messenger.xmpp.MonogramController.get(currentAccount).restore();
+            org.telegram.messenger.xmpp.MonogramController.get(currentAccount).networkChanged();
         }
     }
 

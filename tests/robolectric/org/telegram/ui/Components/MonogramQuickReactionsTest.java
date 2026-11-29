@@ -15,6 +15,11 @@ import org.telegram.messenger.xmpp.MonogramFavoriteEmojiTest;
 @Config(manifest=Config.NONE,sdk=36,application=android.app.Application.class,
         shadows={MonogramFavoriteEmojiTest.Display.class,MonogramFavoriteEmojiTest.Settings.class})
 public class MonogramQuickReactionsTest {
+    @Test public void frequentReactionsFollowPinnedFavoritesAndPrecedeDefaults() {
+        ReactionsContainerLayout.QuickReactions quick=new ReactionsContainerLayout.QuickReactions(Arrays.asList("🐢"),Arrays.asList("🦊","🔥","🐢"),null);
+        assertEquals(Arrays.asList(VisibleReaction.fromEmojicon("🐢"),VisibleReaction.fromEmojicon("🦊"),VisibleReaction.fromEmojicon("🔥")),quick.reactions.subList(0,3));
+        assertEquals(1,quick.favoriteCount);
+    }
     @Test public void defaultMessageStripKeepsFavoritePrefixWithoutDuplicateOrLostReactions() {
         TLRPC.TL_messageReactions current=new TLRPC.TL_messageReactions();
         for(String code:Arrays.asList("🔥","🐢","🦊")) {

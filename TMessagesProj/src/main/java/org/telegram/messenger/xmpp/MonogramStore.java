@@ -127,6 +127,8 @@ final class MonogramStore extends SQLiteOpenHelper {
             try {
                 TLRPC.WebPage page=TLRPC.WebPage.TLdeserialize(data,data.readInt32(true),true);
                 if(!(page instanceof TLRPC.TL_webPage)) return;
+                if((page.description==null || page.description.trim().isEmpty() || page.description.equalsIgnoreCase(page.title))
+                        && page.photo==null && (page.embed_url==null || page.embed_url.isEmpty())) return;
                 TLRPC.TL_messageMediaWebPage media=new TLRPC.TL_messageMediaWebPage();media.webpage=page;
                 message.media=media;message.flags|=512;
             } catch(RuntimeException invalid) { /* Corrupt optional cached metadata cannot hide messages. */ }

@@ -35,17 +35,19 @@ APK delivery: `.private/State/monogram-mixed-preview/monogram-0.2.240-mixed-link
 
 ## Bob's mobile reports (2026-11-29; reported version unknown)
 
-- [ ] Attachment notifications say "file" for stickers, images and videos; show the correct media kind.
-- [ ] Closing/reopening can leave Monogram disconnected without retrying; verify lifecycle and reconnection.
-- [ ] Typing indicators are missing.
-- [ ] Per-user online status is missing/replaced by server connection status; verify contact presence independently.
-- [ ] Reaction notifications are missing.
-- [ ] Add the option to hide/remove the Contacts page, as in Telegram.
-- [ ] History search stops at the last 50 downloaded messages; support searching/paging the full available history.
-- [ ] Notifications still use the Telegram glyph; use Monogram branding.
-- [ ] Reaction choices are not ordered by frequent use.
-- [ ] Suppress link previews when a page has too little meaningful metadata (reported example: https://blade0.net).
+- [x] Attachment notifications say "file" for stickers, images and videos; show the correct media kind.
+- [x] Closing/reopening can leave Monogram disconnected without retrying; verify lifecycle and reconnection.
+- [x] Typing indicators are missing.
+- [x] Per-user online status is missing/replaced by server connection status; verify contact presence independently.
+- [x] Reaction notifications are missing.
+- [x] Add the option to hide/remove the Contacts page, as in Telegram.
+- [x] History search stops at the last 50 downloaded messages; support searching/paging the full available history.
+- [x] Notifications still use the Telegram glyph; use Monogram branding.
+- [x] Reaction choices are not ordered by frequent use.
+- [x] Suppress link previews when a page has too little meaningful metadata (reported example: https://blade0.net).
 - [ ] Feature idea: companion Watch app. No watch test hardware is available; user has invited Bob to explore it separately.
 
 These are recorded reports, not claims of reproduced failures. Check the reporter's
 installed version and the affected settings when verifying each item.
+
+Implementation and current-source checks: [Blade/Bob report follow-up](docs/BLADE_REPORTS.md). Phone/peer acceptance remains separate; Watch work is outside this delivery.

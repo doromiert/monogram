@@ -14,6 +14,28 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @EnabledIfEnvironmentVariable(named = "MONOGRAM_IT", matches = "1")
 class ReconnectIntegrationTest {
+    @Test void foregroundHealthCheckDetectsAnAuthenticatedBlackholeAndReconnects() throws Exception {
+        File state=new File(System.getenv("MONOGRAM_IT_STATE"));int port=Integer.parseInt(System.getenv("MONOGRAM_IT_PORT"));
+        XmppSession.initializeOmemo(new File(state,"keys"),LegacyOmemoTestDatabase.shared());
+        BlockingQueue<String> events=new LinkedBlockingQueue<>(),received=new LinkedBlockingQueue<>();
+        try(CuttableProxy proxy=new CuttableProxy(port);
+            XmppSession alice=new XmppSession(new Account("alice@localhost","127.0.0.1",proxy.server.getLocalPort(),"Foreground-Alice"),"monogram-test",6101,new File(state,"foreground-alice"),new XmppSession.Listener(){
+                @Override public void message(org.jxmpp.jid.EntityBareJid sender,String id,String body,boolean encrypted){}
+                @Override public void disconnected(Exception error){events.add("down");}
+                @Override public void reconnected(boolean resumed){events.add("up");}
+            });
+            XmppSession bob=new XmppSession(new Account("bob@localhost","127.0.0.1",port,"Foreground-Bob"),"monogram-test",6102,new File(state,"foreground-bob"),new XmppSession.Listener(){
+                @Override public void message(org.jxmpp.jid.EntityBareJid sender,String id,String body,boolean encrypted){received.add(body);}
+            })) {
+            ReconnectionManager.getInstanceFor(alice.connection()).disableAutomaticReconnection();
+            alice.connect();bob.connect();org.jivesoftware.smackx.omemo.trust.OmemoFingerprint identity=alice.ownFingerprint();
+            proxy.muted=true;assertTrue(alice.connection().isAuthenticated());alice.checkConnection();
+            assertEquals("down",events.poll(15,TimeUnit.SECONDS));
+            proxy.muted=false;alice.connection().connect().login();assertEquals("up",events.poll(20,TimeUnit.SECONDS));
+            assertEquals(identity,alice.ownFingerprint());alice.send("bob@localhost","after foreground recovery",false);
+            assertEquals("after foreground recovery",received.poll(10,TimeUnit.SECONDS));
+        }
+    }
     /** Drop only the synthetic client's TCP connection; the fixture and other clients stay online. */
     private static final class CuttableProxy implements AutoCloseable {
         final ServerSocket server = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
@@ -43,7 +65,13 @@ class ReconnectIntegrationTest {
         @Override public void close() throws IOException { server.close(); drop(); threads.shutdownNow(); }
     }
     private static void trustDevices(XmppSession session, String jid) throws Exception {
-        for (OmemoDevice device : session.devices(jid)) session.decide(device, session.fingerprint(device), true);
+        for(int attempt=0;;attempt++) try {
+            for (OmemoDevice device : session.devices(jid)) session.decide(device, session.fingerprint(device), true);
+            return;
+        } catch(OmemoSendException changed) {
+            if(changed.reason!=OmemoSendException.Reason.ROOM_CHANGED || attempt>=9) throw changed;
+            Thread.sleep(50); // Initial PEP publications can invalidate the synthetic review snapshot.
+        }
     }
     @Test void tcpLossReportsStateAndRestoresEncryptedMessagingWithSameIdentity() throws Exception {
         File state = new File(System.getenv("MONOGRAM_IT_STATE"));

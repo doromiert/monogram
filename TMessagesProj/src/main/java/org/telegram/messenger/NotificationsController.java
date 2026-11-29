@@ -1291,7 +1291,7 @@ public class NotificationsController extends BaseController implements Notificat
                         pushDialogsOverrideMention.put(originalDialogId, current == null ? 1 : current + 1);
                     }
                 }
-                if (messageObject.isReactionPush) {
+                if (messageObject.isReactionPush && !org.telegram.messenger.xmpp.MonogramDialogState.local(currentAccount)) {
                     SparseBooleanArray sparseBooleanArray = new SparseBooleanArray();
                     sparseBooleanArray.put(mid, true);
                     getMessagesController().checkUnreadReactions(dialogId, topicId, sparseBooleanArray);
@@ -1847,6 +1847,10 @@ public class NotificationsController extends BaseController implements Notificat
         NotificationBadge.applyCount(count);
     }
 
+    private static boolean isNotificationSticker(MessageObject object) {
+        return object.isSticker() || object.isAnimatedSticker()
+                || org.telegram.messenger.xmpp.MonogramStickers.isSticker(MessageObject.getDocument(object.messageOwner));
+    }
     public String getShortStringForMessage(MessageObject messageObject, String[] userName, boolean[] preview) {
         if (AndroidUtilities.needShowPasscode() || SharedConfig.isWaitingForPasscodeEnter) {
             return LocaleController.getString(R.string.NotificationHiddenMessage);
@@ -1966,10 +1970,8 @@ public class NotificationsController extends BaseController implements Notificat
             return LocaleController.getString(R.string.NotificationHiddenMessage);
         } else {
             boolean isChannel = ChatObject.isChannel(chat) && !chat.megagroup;
-            if (messageObject.messageOwner != null && messageObject.messageOwner.rich_message != null) {
-                return messageObject.messageText.toString();
-            }
             if (dialogPreviewEnabled && (chat_id == 0 && fromId != 0 && preferences.getBoolean("EnablePreviewAll", true) || chat_id != 0 && (!isChannel && preferences.getBoolean("EnablePreviewGroup", true) || isChannel && preferences.getBoolean("EnablePreviewChannel", true)))) {
+                if(messageObject.messageOwner.rich_message!=null && messageObject.isMediaEmpty()) return messageObject.messageText.toString();
                 if (messageObject.messageOwner instanceof TLRPC.TL_messageService) {
                     userName[0] = null;
                     if (messageObject.messageOwner.action instanceof TLRPC.TL_messageActionSetSameChatWallPaper) {
@@ -2161,7 +2163,7 @@ public class NotificationsController extends BaseController implements Notificat
                                     return LocaleController.formatString(R.string.NotificationActionPinnedVoice, name, getTitle(chat));
                                 } else if (object.isRoundVideo()) {
                                     return LocaleController.formatString(R.string.NotificationActionPinnedRound, name, getTitle(chat));
-                                } else if (object.isSticker() || object.isAnimatedSticker()) {
+                                } else if (isNotificationSticker(object)) {
                                     String emoji = object.getStickerEmoji();
                                     if (emoji != null) {
                                         return LocaleController.formatString(R.string.NotificationActionPinnedStickerEmoji, name, getTitle(chat), emoji);
@@ -2236,7 +2238,7 @@ public class NotificationsController extends BaseController implements Notificat
                                     return LocaleController.formatString(R.string.NotificationActionPinnedVoiceChannel, getTitle(chat));
                                 } else if (object.isRoundVideo()) {
                                     return LocaleController.formatString(R.string.NotificationActionPinnedRoundChannel, getTitle(chat));
-                                } else if (object.isSticker() || object.isAnimatedSticker()) {
+                                } else if (isNotificationSticker(object)) {
                                     String emoji = object.getStickerEmoji();
                                     if (emoji != null) {
                                         return LocaleController.formatString(R.string.NotificationActionPinnedStickerEmojiChannel, getTitle(chat), emoji);
@@ -2311,7 +2313,7 @@ public class NotificationsController extends BaseController implements Notificat
                                     return LocaleController.formatString(R.string.NotificationActionPinnedVoiceUser, name);
                                 } else if (object.isRoundVideo()) {
                                     return LocaleController.formatString(R.string.NotificationActionPinnedRoundUser, name);
-                                } else if (object.isSticker() || object.isAnimatedSticker()) {
+                                } else if (isNotificationSticker(object)) {
                                     String emoji = object.getStickerEmoji();
                                     if (emoji != null) {
                                         return LocaleController.formatString(R.string.NotificationActionPinnedStickerEmojiUser, name, emoji);
@@ -2463,7 +2465,7 @@ public class NotificationsController extends BaseController implements Notificat
                     } else if (messageObject.messageOwner.media instanceof TLRPC.TL_messageMediaGeoLive) {
                         return LocaleController.getString(R.string.AttachLiveLocation);
                     } else if (messageObject.messageOwner.media instanceof TLRPC.TL_messageMediaDocument) {
-                        if (messageObject.isSticker() || messageObject.isAnimatedSticker()) {
+                        if (isNotificationSticker(messageObject)) {
                             String emoji = messageObject.getStickerEmoji();
                             if (emoji != null) {
                                 return emoji + " " + LocaleController.getString(R.string.AttachSticker);
@@ -2754,7 +2756,7 @@ public class NotificationsController extends BaseController implements Notificat
                         } else if (messageObject.messageOwner.media instanceof TLRPC.TL_messageMediaGeoLive) {
                             msg = LocaleController.formatString(R.string.NotificationMessageLiveLocation, name);
                         } else if (messageObject.messageOwner.media instanceof TLRPC.TL_messageMediaDocument) {
-                            if (messageObject.isSticker() || messageObject.isAnimatedSticker()) {
+                            if (isNotificationSticker(messageObject)) {
                                 String emoji = messageObject.getStickerEmoji();
                                 if (emoji != null) {
                                     msg = LocaleController.formatString(R.string.NotificationMessageStickerEmoji, name, emoji);
@@ -2952,7 +2954,7 @@ public class NotificationsController extends BaseController implements Notificat
                                         msg = LocaleController.formatString(R.string.NotificationActionPinnedVoice, name, getTitle(chat));
                                     } else if (object.isRoundVideo()) {
                                         msg = LocaleController.formatString(R.string.NotificationActionPinnedRound, name, getTitle(chat));
-                                    } else if (object.isSticker() || object.isAnimatedSticker()) {
+                                    } else if (isNotificationSticker(object)) {
                                         String emoji = object.getStickerEmoji();
                                         if (emoji != null) {
                                             msg = LocaleController.formatString(R.string.NotificationActionPinnedStickerEmoji, name, getTitle(chat), emoji);
@@ -3027,7 +3029,7 @@ public class NotificationsController extends BaseController implements Notificat
                                         msg = LocaleController.formatString(R.string.NotificationActionPinnedVoiceChannel, getTitle(chat));
                                     } else if (object.isRoundVideo()) {
                                         msg = LocaleController.formatString(R.string.NotificationActionPinnedRoundChannel, getTitle(chat));
-                                    } else if (object.isSticker() || object.isAnimatedSticker()) {
+                                    } else if (isNotificationSticker(object)) {
                                         String emoji = object.getStickerEmoji();
                                         if (emoji != null) {
                                             msg = LocaleController.formatString(R.string.NotificationActionPinnedStickerEmojiChannel, getTitle(chat), emoji);
@@ -3146,7 +3148,7 @@ public class NotificationsController extends BaseController implements Notificat
                         } else if (messageObject.messageOwner.media instanceof TLRPC.TL_messageMediaGeoLive) {
                             msg = LocaleController.formatString(R.string.ChannelMessageLiveLocation, name);
                         } else if (messageObject.messageOwner.media instanceof TLRPC.TL_messageMediaDocument) {
-                            if (messageObject.isSticker() || messageObject.isAnimatedSticker()) {
+                            if (isNotificationSticker(messageObject)) {
                                 String emoji = messageObject.getStickerEmoji();
                                 if (emoji != null) {
                                     msg = LocaleController.formatString(R.string.ChannelMessageStickerEmoji, name, emoji);
@@ -3229,7 +3231,7 @@ public class NotificationsController extends BaseController implements Notificat
                         } else if (messageObject.messageOwner.media instanceof TLRPC.TL_messageMediaGeoLive) {
                             msg = LocaleController.formatString(R.string.NotificationMessageGroupLiveLocation, name, getTitle(chat));
                         } else if (messageObject.messageOwner.media instanceof TLRPC.TL_messageMediaDocument) {
-                            if (messageObject.isSticker() || messageObject.isAnimatedSticker()) {
+                            if (isNotificationSticker(messageObject)) {
                                 String emoji = messageObject.getStickerEmoji();
                                 if (emoji != null) {
                                     msg = LocaleController.formatString(R.string.NotificationMessageGroupStickerEmoji, name, getTitle(chat), emoji);

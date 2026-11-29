@@ -1091,12 +1091,19 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
         final List<ReactionsLayoutInBubble.VisibleReaction> reactions = new ArrayList<>();
         final int favoriteCount;
         QuickReactions(List<String> favorites, TLRPC.MessageReactions current) {
+            this(favorites, java.util.Collections.emptyList(), current);
+        }
+        QuickReactions(List<String> favorites, List<String> frequent, TLRPC.MessageReactions current) {
             HashSet<ReactionsLayoutInBubble.VisibleReaction> seen = new HashSet<>();
             for (String code : favorites) {
                 ReactionsLayoutInBubble.VisibleReaction reaction = ReactionsLayoutInBubble.VisibleReaction.fromEmojicon(code);
                 if (seen.add(reaction)) reactions.add(reaction);
             }
             favoriteCount = reactions.size();
+            for(String code:frequent) {
+                ReactionsLayoutInBubble.VisibleReaction reaction=ReactionsLayoutInBubble.VisibleReaction.fromEmojicon(code);
+                if(seen.add(reaction)) reactions.add(reaction);
+            }
             for (String code : new String[]{"👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "👎"}) {
                 ReactionsLayoutInBubble.VisibleReaction reaction = ReactionsLayoutInBubble.VisibleReaction.fromEmojicon(code);
                 if (seen.add(reaction)) reactions.add(reaction);
@@ -1136,7 +1143,7 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
         if(type==TYPE_DEFAULT) {
             allReactionsAvailable=false;
             favoriteEmoji = Emoji.getFavoriteEmoji();
-            QuickReactions quick = new QuickReactions(favoriteEmoji, messageObject == null ? null : messageObject.messageOwner.reactions);
+            QuickReactions quick = new QuickReactions(favoriteEmoji, org.telegram.messenger.xmpp.MonogramReactionUsage.frequent(currentAccount), messageObject == null ? null : messageObject.messageOwner.reactions);
             visibleReactions.addAll(quick.reactions);
         } else if (type == TYPE_TAGS) {
             allReactionsAvailable = true;

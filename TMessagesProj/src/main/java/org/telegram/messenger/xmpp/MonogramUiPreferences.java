@@ -23,6 +23,8 @@ public final class MonogramUiPreferences {
         String owner=owner(account);if(!owner.isEmpty()) preferences(account).edit().putInt(owner+"\nround-camera",value).apply();
     }
     public static boolean collapseHomeSearch(int account) { return getBoolean(account,"collapse-home-search",false); }
+    public static boolean showContactsTab(int account) { return getBoolean(account,"show-contacts-tab",true); }
+    public static void setShowContactsTab(int account,boolean value) { setBoolean(account,"show-contacts-tab",value); }
     public static void setCollapseHomeSearch(int account,boolean value) { setBoolean(account,"collapse-home-search",value); }
     public static boolean centerHomeTitle(int account) { return getBoolean(account,"center-title",false); }
     public static boolean hideComposeButton(int account) { return getBoolean(account,"hide-compose",false); }
