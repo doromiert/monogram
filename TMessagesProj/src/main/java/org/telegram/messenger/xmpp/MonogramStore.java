@@ -260,6 +260,48 @@ final class MonogramStore extends SQLiteOpenHelper {
     private static void addMessageFailures(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE IF NOT EXISTS message_failures(message INTEGER PRIMARY KEY,detail TEXT NOT NULL,saved INTEGER NOT NULL)");
     }
+    synchronized void recordMessageFailure(int id,String detail) {
+        if(id==0 || detail==null || detail.isEmpty())return;
+        String entry="Time: "+java.time.Instant.now()+"\n"+detail.substring(0,Math.min(detail.length(),2048));
+        String previous=messageFailure(id);
+        if(previous!=null) {
+            String[] history=previous.split("\n\n");
+            for(int i=0;i<Math.min(3,history.length);i++)entry+="\n\n"+history[i];
+        }
+        ContentValues values=new ContentValues();values.put("message",id);values.put("detail",entry);values.put("saved",System.currentTimeMillis());
+        SQLiteDatabase db=getWritableDatabase();db.insertWithOnConflict("message_failures",null,values,SQLiteDatabase.CONFLICT_REPLACE);
+        db.execSQL("DELETE FROM message_failures WHERE message NOT IN(SELECT message FROM message_failures ORDER BY saved DESC,message DESC LIMIT 512)");
+    }
+    synchronized String messageFailure(int id) {
+        try(Cursor cursor=getReadableDatabase().rawQuery("SELECT detail FROM message_failures WHERE message=?",new String[]{Integer.toString(id)})) {
+            return cursor.moveToFirst() ? cursor.getString(0) : null;
+        }
+    }
+    synchronized void moveMessageFailure(int local,int committed) {
+        if(local==0 || committed<=0 || local==committed)return;
+        SQLiteDatabase db=getWritableDatabase();db.beginTransaction();
+        try {
+            db.execSQL("INSERT OR REPLACE INTO message_failures(message,detail,saved) SELECT ?,detail,saved FROM message_failures WHERE message=?",new Object[]{committed,local});
+            db.delete("message_failures","message=?",new String[]{Integer.toString(local)});db.setTransactionSuccessful();
+        } finally {db.endTransaction();}
+    }
+    synchronized int recordServerFailure(String from,String wire,long self,String condition,String type) throws Exception {
+        org.jxmpp.jid.Jid sender=org.jxmpp.jid.impl.JidCreate.from(from);
+        if(wire==null || wire.length()>200 || !condition.matches("[a-z-]{1,60}") || !type.matches("[a-z-]{1,30}"))return 0;
+        String ownDomain=org.jxmpp.jid.impl.JidCreate.from(jid(self)).getDomain().toString();
+        try(Cursor cursor=getReadableDatabase().rawQuery("SELECT DISTINCT m.id,m.peer FROM messages m LEFT JOIN message_ids i ON i.message=m.id WHERE m.outgoing=1 AND (m.stanza=? OR (i.outgoing=1 AND i.value=?)) LIMIT 64",new String[]{wire,wire})) {
+            while(cursor.moveToNext()) {
+                long dialog=cursor.getLong(1);
+                org.jxmpp.jid.Jid peer=org.jxmpp.jid.impl.JidCreate.from(jid(dialog));
+                boolean expected=sender.asBareJid().equals(peer.asBareJid()) && (dialog>=0 || !sender.hasResource()) || sender.isDomainBareJid()
+                        && (sender.getDomain().toString().equals(ownDomain) || sender.getDomain().equals(peer.getDomain()));
+                if(expected) {
+                    int id=cursor.getInt(0);recordMessageFailure(id,"Stage: server-response\nXMPP condition: "+condition+"\nXMPP type: "+type);return id;
+                }
+            }
+        }
+        return 0;
+    }
     private static void addMixChannels(SQLiteDatabase db) {db.execSQL("CREATE TABLE IF NOT EXISTS mix_channels (room INTEGER PRIMARY KEY,participant_id TEXT NOT NULL)");}
     synchronized boolean isMix(long dialog) {
         if(dialog>=0)return false;
@@ -1740,6 +1782,7 @@ final class MonogramStore extends SQLiteOpenHelper {
                 }
                 MonogramAttachments.apply(message, link, file, media, c.getString(3), name);
                 MonogramStickers.apply(message, sharing);
+                MonogramVoiceMessages.apply(message,sharing);
                 if(sharing==null && link.encrypted() && c.getInt(5)!=0) MonogramStickers.applyDisplayHint(message,file);
             } else if (message.message != null && message.message.toLowerCase(java.util.Locale.ROOT).contains("aesgcm://")) {
                 message.message = "Encrypted file link in an unsupported format";
@@ -1902,6 +1945,7 @@ final class MonogramStore extends SQLiteOpenHelper {
                 message.media=MonogramAttachments.remoteMedia(row.id,name,sharing==null ? null : sharing.mime,sharing==null ? 0 : sharing.size);
             }
             MonogramStickers.apply(message,sharing);
+            MonogramVoiceMessages.apply(message,sharing);
             message.message=MonogramFormatting.displayText(row.caption,row.captionMarkup);
         }catch(Exception invalid){message.media=new TLRPC.TL_messageMediaEmpty();message.message="";}
         MonogramForwarding.decorate(message,row.body);

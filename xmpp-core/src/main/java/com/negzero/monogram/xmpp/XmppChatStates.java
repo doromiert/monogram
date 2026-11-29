@@ -181,7 +181,7 @@ public final class XmppChatStates implements AutoCloseable {
     synchronized void receive(Message message) { receive(message,false); }
     private void receive(Message message,boolean receivedCarbon) {
         if (message.getType() == Message.Type.groupchat) { receiveRoom(message); return; }
-        if (closed || connection.getUser() == null || message.getType() != Message.Type.chat || message.getFrom() == null) return;
+        if (closed || connection.getUser() == null || (message.getType() != Message.Type.chat && message.getType() != Message.Type.normal) || message.getFrom() == null) return;
         EntityBareJid peer = message.getFrom().asEntityBareJidIfPossible();
         if (peer == null || rooms != null && rooms.known(peer) || peer.equals(connection.getUser().asEntityBareJid())
                 || message.getTo() != null && !connection.getUser().asEntityBareJid().equals(message.getTo().asEntityBareJidIfPossible())

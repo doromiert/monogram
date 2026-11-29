@@ -10915,7 +10915,35 @@ public class MessagesController extends BaseController implements NotificationCe
         return "";
     }
 
-    private void updatePrintingStrings() {
+    /** Called on stageQueue after the XMPP bridge has cached the participant on the UI thread. */
+    public void applyMonogramTyping(long dialog, long user, boolean composing, java.util.function.BooleanSupplier current) {
+        if (!current.getAsBoolean()) return;
+        ConcurrentHashMap<Integer, ArrayList<PrintingUser>> threads = printingUsers.get(dialog);
+        ArrayList<PrintingUser> participants = threads == null ? null : threads.get(0);
+        if (composing) {
+            if (threads == null) {
+                threads = new ConcurrentHashMap<>(); printingUsers.put(dialog, threads);
+            }
+            if (participants == null) {
+                participants = new ArrayList<>(); threads.put(0, participants);
+            }
+            PrintingUser participant = null;
+            for (PrintingUser candidate : participants) if (candidate.userId == user) { participant = candidate; break; }
+            if (participant == null) {
+                participant = new PrintingUser(); participant.userId = user; participants.add(participant);
+            }
+            participant.action = new TLRPC.TL_sendMessageTypingAction();
+            participant.lastTime = System.currentTimeMillis();
+        } else if (participants != null) {
+            participants.removeIf(participant -> participant.userId == user);
+            if (participants.isEmpty()) threads.remove(0);
+            if (threads.isEmpty()) printingUsers.remove(dialog);
+        }
+        updatePrintingStrings(current);
+    }
+
+    private void updatePrintingStrings() { updatePrintingStrings(null); }
+    private void updatePrintingStrings(java.util.function.BooleanSupplier current) {
         LongSparseArray<LongSparseArray<CharSequence>> newStrings = new LongSparseArray<>();
         LongSparseArray<LongSparseArray<Integer>> newTypes = new LongSparseArray<>();
 
@@ -11093,8 +11121,12 @@ public class MessagesController extends BaseController implements NotificationCe
         lastPrintingStringCount = newStrings.size();
 
         AndroidUtilities.runOnUIThread(() -> {
+            if (current != null && !current.getAsBoolean()) return;
             printingStrings = newStrings;
             printingStringsTypes = newTypes;
+            // A header refresh must observe the new strings, never a queued projection from the previous state.
+            if (current != null) NotificationCenter.getInstance(currentAccount).postNotificationName(
+                    NotificationCenter.updateInterfaces, UPDATE_MASK_USER_PRINT);
         });
     }
 

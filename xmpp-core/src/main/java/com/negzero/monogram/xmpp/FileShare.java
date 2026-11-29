@@ -23,6 +23,8 @@ import org.jivesoftware.smack.util.PacketParserUtils;
 public final class FileShare {
     public static final String NAMESPACE = "urn:xmpp:sfs:0", METADATA = "urn:xmpp:file:metadata:0";
     public static final String URL_DATA = "http://jabber.org/protocol/url-data", HASHES = "urn:xmpp:hashes:2", OOB = "jabber:x:oob";
+    /** Unsubmitted voice-message ProtoXEP; this private identifier is not an XSF registration. */
+    public static final String VOICE = "urn:monogram:voice-message:0";
     private static final String[] SIMPLE_METADATA = {"name", "media-type", "size", "date", "desc", "height", "length", "width"};
     public final FileLink link;
     public final String name, mime;
@@ -31,6 +33,7 @@ public final class FileShare {
     private final StandardExtensionElement element;
     public static final String STICKERS = "urn:xmpp:stickers:0";
     public final boolean sticker;
+    public final boolean voice;
     private final Map<String, byte[]> hashes = new LinkedHashMap<>();
 
     public static void initialize() {
@@ -66,6 +69,9 @@ public final class FileShare {
         name = filename.isEmpty() ? link.fileName() : filename.replaceAll("[\\\\/\\p{Cntrl}]", "_");
         if (name.length() > 200 || name.equals(".") || name.equals("..") || type.length() > 200) throw new IOException("Invalid file metadata");
         mime = type.isEmpty() ? "application/octet-stream" : type;
+        List<StandardExtensionElement> voices=file.getElements("voice-message",VOICE);
+        StandardExtensionElement marker=voices!=null && voices.size()==1 ? voices.get(0) : null;
+        voice=!manual && !sticker && audioMime(mime) && marker!=null && attributes(marker) && blank(marker) && marker.getElements().isEmpty();
         size = length.isEmpty() ? -1 : Long.parseLong(length);
         if (size < -1 || !length.isEmpty() && size < 0) throw new IOException("Invalid file size");
         for (StandardExtensionElement hash : file.getElements()) {
@@ -98,6 +104,33 @@ public final class FileShare {
         return sticker ? "<message xmlns='jabber:client'><sticker xmlns='" + STICKERS + "'/>" + element.toXML() + "</message>" : element.toXML().toString();
     }
     public FileShare asSticker() throws Exception { return sticker ? this : new FileShare(element, true); }
+    public static boolean audioMime(String mime) {
+        if(mime==null)return false;
+        String type=mime.split(";",2)[0].trim().toLowerCase(java.util.Locale.ROOT);
+        return type.startsWith("audio/") && type.length()>6;
+    }
+    public FileShare asVoice(long durationMillis) throws Exception {
+        if(sticker || manual || !audioMime(mime) || durationMillis<0)throw new IllegalArgumentException("Voice message requires inline audio");
+        StandardExtensionElement.Builder root=StandardExtensionElement.builder("file-sharing",NAMESPACE);
+        for(Map.Entry<String,String> attr:element.getAttributes().entrySet())root.addAttribute(attr.getKey(),attr.getValue());
+        for(StandardExtensionElement child:element.getElements()) {
+            if(!child.getElementName().equals("file") || !child.getNamespace().equals(METADATA)){root.addElement(child);continue;}
+            StandardExtensionElement.Builder file=StandardExtensionElement.builder("file",METADATA);
+            for(Map.Entry<String,String> attr:child.getAttributes().entrySet())file.addAttribute(attr.getKey(),attr.getValue());
+            for(StandardExtensionElement field:child.getElements())
+                if(!(field.getNamespace().equals(METADATA) && field.getElementName().equals("length"))
+                        && !(field.getNamespace().equals(VOICE) && field.getElementName().equals("voice-message")))file.addElement(field);
+            if(durationMillis>0)file.addElement("length",Long.toString(durationMillis));
+            file.addElement(StandardExtensionElement.builder("voice-message",VOICE).build());root.addElement(file.build());
+        }
+        return new FileShare(root.build());
+    }
+    public long durationMillis() {
+        try {
+            String value=text(metadataFile(element),"length").trim();
+            return value.matches("[0-9]{1,19}") ? Math.max(0,Long.parseLong(value)) : 0;
+        } catch(Exception invalid){return 0;}
+    }
     /**
      * True when this is the same attachment described with an equivalent, known SFS shape.
      * Unknown metadata remains significant unless its serialized representation is unchanged.
@@ -112,7 +145,7 @@ public final class FileShare {
                 || !same(element.getAttributeValue("id"), other.element.getAttributeValue("id"))) return false;
         StandardExtensionElement firstFile = metadataFile(element), secondFile = metadataFile(other.element);
         for (String field : SIMPLE_METADATA) if (!same(metadataText(firstFile, field), metadataText(secondFile, field))) return false;
-        if (hashes.size() != other.hashes.size()) return false;
+        if (voice!=other.voice || hashes.size() != other.hashes.size()) return false;
         for (Map.Entry<String, byte[]> hash : hashes.entrySet()) {
             byte[] value = other.hashes.get(hash.getKey());
             if (value == null || !java.security.MessageDigest.isEqual(hash.getValue(), value)) return false;
@@ -163,6 +196,8 @@ public final class FileShare {
             } else if (HASHES.equals(child.getNamespace()) && "hash".equals(child.getElementName())) {
                 String algorithm = child.getAttributeValue("algo");
                 if (!attributes(child, "algo") || digest(algorithm) == null || algorithms.put(algorithm, Boolean.TRUE) != null || !child.getElements().isEmpty()) return false;
+            } else if(VOICE.equals(child.getNamespace()) && "voice-message".equals(child.getElementName())) {
+                if(!attributes(child) || !blank(child) || !child.getElements().isEmpty() || fields.put(VOICE,Boolean.TRUE)!=null)return false;
             } else return false;
         }
         return true;

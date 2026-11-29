@@ -144,6 +144,8 @@ public final class MonogramController {
                         if(failure!=null)details+="\nLast download failure (since app start): "+failure;
                     }
                 }
+                String failure=store.messageFailure(id);
+                if(failure!=null)details+="\n\nLast failure:\n"+failure;
             } catch(Exception unavailable) { details="Message diagnostics unavailable: "+unavailable.getClass().getSimpleName(); }
             final String result=details;
             AndroidUtilities.runOnUIThread(() -> { if(owner==accountEpoch) callback.accept(result); });
@@ -153,7 +155,11 @@ public final class MonogramController {
         final long owner=accountEpoch;
         cacheWorker.execute(() -> {
             java.util.LinkedHashMap<String,String> values;
-            try { if(owner!=accountEpoch) return;values=store.messageMetadata(id,self); }
+            try {
+                if(owner!=accountEpoch) return;
+                values=id>0 ? store.messageMetadata(id,self) : new java.util.LinkedHashMap<>();
+                String failure=store.messageFailure(id);if(failure!=null)values.put("failure",failure);
+            }
             catch(Exception unavailable) { values=new java.util.LinkedHashMap<>(); }
             final java.util.LinkedHashMap<String,String> result=values;
             AndroidUtilities.runOnUIThread(() -> { if(owner==accountEpoch) callback.accept(result); });
@@ -520,51 +526,22 @@ public final class MonogramController {
             else current.chatStates.open(jid);
         } catch (IllegalArgumentException unknown) { /* A deleted/local-only conversation has no remote state. */ }
     }
-    /** Live XEP-0085 state is authoritative for the header, independent of Telegram's update queues. */
-    public CharSequence chatTypingSubtitle(long dialog) {
-        if(state!=ConnectionsManager.ConnectionStateConnected) return null;
-        if(dialog>0) return typingPeers.contains(dialog) ? LocaleController.getString(R.string.Typing) : null;
-        java.util.TreeSet<Long> users=new java.util.TreeSet<>();
-        for(long[] entry:roomTypingPeers.values()) if(entry[0]==dialog) users.add(entry[1]);
-        if(users.isEmpty()) return null;
-        StringBuilder names=new StringBuilder();int named=0;
-        for(long id:users) {
-            TLRPC.User user=MessagesController.getInstance(account).getUser(id);
-            if(user==null) continue;
-            if(names.length()>0) names.append(", ");
-            names.append(org.telegram.messenger.UserObject.getFirstName(user));
-            if(++named==2) break;
-        }
-        if(names.length()==0) return LocaleController.getString(R.string.Typing);
-        if(users.size()>2) return String.format(LocaleController.getPluralString("AndMoreTypingGroup",users.size()-2),names.toString(),users.size()-2);
-        return users.size()==1 ? LocaleController.formatString("IsTypingGroup",R.string.IsTypingGroup,names.toString())
-                : LocaleController.formatString("AreTypingGroup",R.string.AreTypingGroup,names.toString());
-    }
     private void publishTyping(long peer, boolean composing) { publishTyping(peer, peer, composing); }
     private void publishTyping(long dialog, long user, boolean composing) {
-        TLRPC.SendMessageAction action = composing ? new TLRPC.TL_sendMessageTypingAction() : new TLRPC.TL_sendMessageCancelAction();
-        TLRPC.Update update;
-        if (dialog < 0) {
-            TL_update.TL_updateChatUserTyping room = new TL_update.TL_updateChatUserTyping();
-            room.chat_id = -dialog; room.from_id = new TLRPC.TL_peerUser(); room.from_id.user_id = user; room.action = action;
-            update = room;
-        } else {
-            TL_update.TL_updateUserTyping direct = new TL_update.TL_updateUserTyping();
-            direct.user_id = user; direct.action = action; update = direct;
-        }
-        ArrayList<TLRPC.Update> updates = new ArrayList<>(); updates.add(update);
         ArrayList<TLRPC.User> users = new ArrayList<>();
         if (composing) users.add(store.user(user, self));
         ArrayList<TLRPC.Chat> chats = new ArrayList<>();
         if (dialog < 0) chats.add(store.roomChat(dialog,self));
-        // Publish on the main thread as well: a header must not wait for user-cache insertion / printing-string rebuilds.
-        final long owner=accountEpoch;
+        final long owner = accountEpoch, epoch = sessionEpoch;
+        java.util.function.BooleanSupplier current = () -> owner == accountEpoch
+                && (!composing || epoch == sessionEpoch && state == ConnectionsManager.ConnectionStateConnected);
         AndroidUtilities.runOnUIThread(() -> {
-            if(owner!=accountEpoch) return;
-            MessagesController.getInstance(account).putUsers(users,false);
-            NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.updateInterfaces,MessagesController.UPDATE_MASK_USER_PRINT);
+            if (!current.getAsBoolean()) return;
+            MessagesController nativeController = MessagesController.getInstance(account);
+            nativeController.putUsers(users, false);
+            nativeController.putChats(chats, false);
+            Utilities.stageQueue.postRunnable(() -> nativeController.applyMonogramTyping(dialog, user, composing, current));
         });
-        Utilities.stageQueue.postRunnable(() -> MessagesController.getInstance(account).processUpdateArray(updates, users, chats, false, now()));
     }
     private void clearRoomTyping() {
         for (long[] entry : roomTypingPeers.values()) publishTyping(entry[0], entry[1], false);
@@ -749,6 +726,13 @@ public final class MonogramController {
                                 if(!changed.isEmpty()) { long peer=store.getMessage(changed.iterator().next(),self).dialog_id; publishReactions(peer,changed);
                                     AndroidUtilities.runOnUIThread(() -> NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin,org.telegram.ui.Components.Bulletin.TYPE_ERROR,"The server or recipient rejected your reaction. The previous reactions were restored.")); }
                             } catch(Exception ignored) { /* An unrelated/invalid error cannot change reaction state. */ }
+                        });
+                    }
+                    @Override public void messageRejected(String from,String id,String condition,String type) {
+                        worker.execute(() -> {
+                            if(sessionEpoch!=epoch || session==null)return;
+                            try {store.recordServerFailure(from,id,self,condition,type);}
+                            catch(Exception ignored) { /* Unrelated/spoofed errors cannot change message diagnostics. */ }
                         });
                     }
                     @Override public void blockedChanged(java.util.List<String> ignored) {
@@ -2864,10 +2848,11 @@ public final class MonogramController {
             try {
                 if(owner!=accountEpoch || !path.isFile()) return;
                 com.negzero.monogram.xmpp.FileShare sharing=store.sharing(message.id);
-                if (sharing != null && message.media != null && message.media.photo != null) sharing.verify(path, new FileTransfer.Job());
+                if (sharing != null && (sharing.voice || message.media != null && message.media.photo != null)) sharing.verify(path, new FileTransfer.Job());
                 String filename=sharing==null ? com.negzero.monogram.xmpp.FileLink.parse(address).fileName() : sharing.name;
                 TLRPC.MessageMedia media=MonogramStickers.inspectDisplayHint(MonogramStickers.preserve(message.media,MonogramAttachments.decodedMedia(message.id,message.date,path,filename,sharing==null ? message.media.document==null ? "image/jpeg" : message.media.document.mime_type : sharing.mime)),path,store.displayStickerHint(message.id,address));
                 MonogramAttachments.preserveMediaAttributes(message.media,media);
+                MonogramVoiceMessages.waveform(media,path,sharing);
                 if(media.document==null) { publicationQueued=media.photo!=null && MonogramMotionPhotos.inspect(path)==null;return; }
                 if(MonogramAttachments.needsMediaInfo(media.document)) return;
                 worker.execute(() -> {
@@ -3160,6 +3145,8 @@ public final class MonogramController {
             boolean forwarded=request.message.params!=null && request.message.params.containsKey(MonogramForwarding.SOURCE);
             if (request.file == null || !forwarded && !request.file.isFile() && !MonogramAudioSources.isAudioSource(request.message.attachPath)) throw new java.io.FileNotFoundException();
         } catch (Exception e) {
+            if(!request.job.cancelled())recordMessageFailure(request.localId,"upload-source",e,request.job);
+            if(BuildVars.LOGS_ENABLED && !request.job.cancelled())FileLog.e("Monogram upload source failed\n"+request.job.diagnostic(e));
             finishUpload(request.localId,request.message.attachPath,request.job);
             TLRPC.TL_error error = fileError(e);
             if (!request.job.cancelled()) Utilities.stageQueue.postRunnable(() -> callback.run(null, error));
@@ -3184,6 +3171,7 @@ public final class MonogramController {
             Utilities.stageQueue.postRunnable(() -> callback.run(null, fileError(failed))); return;
         }
         FileTransfer.Job job = request.job;
+        job.context(account,request.localId,mode,request.message.dialog_id<0);
         synchronized(fileNames) {
             if(job.cancelled()) return;
             fileJobs.put(request.localId, job); fileNames.put(request.message.attachPath, job);
@@ -3215,12 +3203,12 @@ public final class MonogramController {
                         modern ? "application/octet-stream" : request.mime, encrypted, job,
                         uploadProgress);
                 if(BuildVars.LOGS_ENABLED && job.recoveryDiagnostic()!=null) FileLog.e(job.diagnostic(null));
-                com.negzero.monogram.xmpp.FileShare sharing = encrypted && !modern ? null : MonogramStickers.description(request.message, com.negzero.monogram.xmpp.FileShare.describe(link, snapshot, uploadName, request.mime, job));
+                com.negzero.monogram.xmpp.FileShare sharing = encrypted && !modern ? null : MonogramVoiceMessages.description(request.message,MonogramStickers.description(request.message, com.negzero.monogram.xmpp.FileShare.describe(link, snapshot, uploadName, request.mime, job)));
                 File cached = sharing == null ? store.attachmentFile(link.wireUrl) : store.attachmentFile(sharing);
                 if (!cached.getParentFile().isDirectory() && !cached.getParentFile().mkdirs()) throw new java.io.IOException("Cannot create attachment cache");
                 job.check();
                 if (!snapshot.renameTo(cached)) throw new java.io.IOException("Cannot commit attachment cache");
-                final TLRPC.MessageMedia uploadedMedia = "image/jpeg".equals(request.mime)
+                final TLRPC.MessageMedia uploadedMedia = request.mime.startsWith("image/") && !"image/gif".equals(request.mime)
                         ? MonogramAttachments.decodedMedia(request.localId, request.message.date, cached, uploadName, request.mime) : null;
                 sendWorker.execute(() -> {
                     try {
@@ -3282,12 +3270,14 @@ public final class MonogramController {
                             }
                         });
                     } catch (Exception e) {
+                        if(!job.cancelled())recordMessageFailure(request.localId,"send-stanza",e,job);
                         if(BuildVars.LOGS_ENABLED && !job.cancelled()) FileLog.e("Monogram upload send-stanza failed\n"+job.diagnostic(e));
                         TLRPC.TL_error error = fileError(e);
                         if (!job.cancelled()) Utilities.stageQueue.postRunnable(() -> callback.run(null, error));
                     } finally { finishUpload(request.localId,progressName,job); }
                 });
             } catch (Exception e) {
+                if(!job.cancelled())recordMessageFailure(request.localId,"upload",e,job);
                 if(BuildVars.LOGS_ENABLED && !job.cancelled()) FileLog.e("Monogram upload file-worker failed\n"+job.diagnostic(e));
                 TLRPC.TL_error error = fileError(e);
                 if (!job.cancelled()) Utilities.stageQueue.postRunnable(() -> callback.run(null, error));
@@ -3411,6 +3401,7 @@ public final class MonogramController {
                         sharing!=null ? sharing.mime : responseMime[0]!=null ? responseMime[0] : object.messageOwner.media!=null && object.messageOwner.media.document!=null ? object.messageOwner.media.document.mime_type : null));
                 MonogramStickers.inspectDisplayHint(decoded,path,store.displayStickerHint(id,address));
                 MonogramAttachments.preserveMediaAttributes(object.messageOwner.media,decoded);
+                MonogramVoiceMessages.waveform(decoded,path,sharing);
                 job.check();
                 if (destination != null) {
                     TLRPC.Message current = store.getMessage(id, self);
@@ -3467,6 +3458,7 @@ public final class MonogramController {
         String failure=downloadFailure(error);
         boolean manual=!automatic || automaticJobs.get(object.getId())!=job;
         if(!job.cancelled()) {
+            recordMessageFailure(object.getId(),"download",error,job);
             if(downloadErrors.size()>=128)downloadErrors.clear();
             downloadErrors.put(object.getId(),failure);
         }
@@ -3494,6 +3486,28 @@ public final class MonogramController {
         return peer==null ? 0 : peer.chat_id!=0 ? -peer.chat_id : peer.channel_id!=0 ? -peer.channel_id : peer.user_id;
     }
     private String sendErrorKey(long peer) { return "last-send-error-"+accountJid()+"\n"+peer; }
+    public void mediaPreparationFailed(int id,long peer) {
+        String text="Media preparation failed. Retry, or send the original as a file.";
+        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin,org.telegram.ui.Components.Bulletin.TYPE_ERROR,text);
+        worker.execute(() -> {
+            try { store.recordMessageFailure(id,com.negzero.monogram.xmpp.MessageFailure.local("media-preparation",500,"MONOGRAM_MEDIA_PREPARATION_FAILED")); }
+            catch(RuntimeException unavailable) { /* Keep the visible failure when diagnostics cannot be saved. */ }
+            preferences.edit().putString(sendErrorKey(peer),text).putString(sendErrorKey(peer)+"-file",text).apply();
+        });
+    }
+    private void recordMessageFailure(int id,String stage,Throwable error,FileTransfer.Job job) {
+        try {
+            String detail=com.negzero.monogram.xmpp.MessageFailure.describe(stage,error);
+            if(job!=null)detail+="\n"+job.failureDetails(error);
+            store.recordMessageFailure(id,detail);
+            for(PendingSend pending:pendingSends.values())if(pending.localId==id)pending.failureRecorded.set(true);
+        } catch(RuntimeException unavailable) { /* Failure diagnostics must never interrupt delivery cleanup. */ }
+    }
+    private void recordRequestFailure(TLObject request,String stage,Throwable error) {
+        int id=request instanceof MonogramFileRequest ? ((MonogramFileRequest)request).localId : 0;
+        if(id==0)for(PendingSend pending:pendingSends.values())if(pending.request==request){id=pending.localId;break;}
+        if(id!=0)recordMessageFailure(id,stage,error,null);
+    }
     private MonogramStore.EditTarget editTarget(int id,long peer) {
         MonogramStore.EditTarget target=store.editTarget(id,peer,self);
         if(target.sharing!=null && target.encryption==XmppMessage.Encryption.PLAIN && encryption(peer)!=XmppMessage.Encryption.PLAIN)
@@ -3718,6 +3732,7 @@ public final class MonogramController {
         final boolean pinnedEncryption;
         final int token,localId; final long owner; final TLObject request; final RequestDelegate completed;
         final java.util.concurrent.atomic.AtomicBoolean scheduled=new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicBoolean failureRecorded=new java.util.concurrent.atomic.AtomicBoolean();
         PendingSend(int token,long owner,TLObject request,RequestDelegate completed,String encryption,int localId) { this(token,owner,request,completed,encryption,localId,false); }
         PendingSend(int token,long owner,TLObject request,RequestDelegate completed,String encryption,int localId,boolean pinnedEncryption) { this.localId=localId; this.encryption=encryption; this.pinnedEncryption=pinnedEncryption; this.token=token; this.owner=owner; this.request=request; this.completed=completed; }
     }
@@ -3780,8 +3795,17 @@ public final class MonogramController {
         if(mode==null) mode=encryption(sendingPeer(request)).name();
         Integer local=queuedLocalIds.remove(request);
         java.util.HashMap<String,String> securityParams=queuedSecurityParams.remove(request);
+        final int failureId=local==null ? request instanceof MonogramFileRequest ? ((MonogramFileRequest)request).localId : 0 : local;
+        final long failureOwner=accountEpoch;
+        final java.util.concurrent.atomic.AtomicBoolean failureRecorded=new java.util.concurrent.atomic.AtomicBoolean();
         RequestDelegate finished=(response,error)-> {
             queuedXmrPolicies.remove(request);
+            if(failureOwner==accountEpoch && failureId!=0)try {
+                if(error!=null && !failureRecorded.get())
+                    store.recordMessageFailure(failureId,com.negzero.monogram.xmpp.MessageFailure.local("sending",error.code,error.text));
+                else if(error==null && response instanceof TLRPC.TL_updateShortSentMessage)
+                    store.moveMessageFailure(failureId,((TLRPC.TL_updateShortSentMessage)response).id);
+            } catch(RuntimeException unavailable) { /* Native outbox completion remains authoritative. */ }
             if(error==null && response instanceof TLRPC.TL_updateShortSentMessage && securityParams!=null) {
                 try {
                     String recorded=Integer.toString(store.encryptionOf(((TLRPC.TL_updateShortSentMessage)response).id));
@@ -3794,6 +3818,7 @@ public final class MonogramController {
             completed.run(response,error);
         };
         PendingSend pending=new PendingSend(token,accountEpoch,request,finished,mode,local==null ? request instanceof MonogramFileRequest ? ((MonogramFileRequest)request).localId : 0 : local,queuedPinnedEncryption.remove(request));
+        pending.failureRecorded=failureRecorded;
         pending.pollXml=MonogramPolls.xml(securityParams);
         pending.caption=queuedCaptions.remove(request);
         pending.xmrPrivate=queuedXmrPolicies.get(request);
@@ -3824,6 +3849,7 @@ public final class MonogramController {
             try { selectDailyEncryption(expected,peer,pending.owner); }
             catch(Exception failed) {
                 if(pending.owner!=accountEpoch) { pendingSends.remove(pending.token,pending);return; }
+                recordMessageFailure(pending.localId,"encryption-preflight",failed,null);
                 if(session!=expected || !expected.connection().isAuthenticated()) {
                     pending.scheduled.set(false);restore();return;
                 }
@@ -4044,6 +4070,7 @@ public final class MonogramController {
             TLObject response = null; TLRPC.TL_error error = null;
             try { if(epoch!=accountEpoch) throw new IllegalStateException("Account changed"); response = pollXml==null?handle(request,requiredEncryption):handle(request,requiredEncryption,pollXml); }
             catch (Exception e) {
+                if(epoch==accountEpoch)recordRequestFailure(request,"send-stanza",e);
                 if(debugLog.enabled() && (sendingPeer(request)!=0 || e instanceof java.security.GeneralSecurityException
                         || request instanceof TLRPC.TL_messages_sendReaction)) {
                     StringBuilder detail=new StringBuilder(com.negzero.monogram.xmpp.XmppRequestException.describe(e));

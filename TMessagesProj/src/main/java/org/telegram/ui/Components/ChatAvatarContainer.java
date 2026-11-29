@@ -1122,9 +1122,8 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
         }
 
         subtitleIsThinkingBot = false;
-        CharSequence printString = !parentFragment.isThreadChat()
-                ? org.telegram.messenger.xmpp.MonogramController.get(currentAccount).chatTypingSubtitle(parentFragment.getDialogId())
-                : MessagesController.getInstance(currentAccount).getPrintingString(parentFragment.getDialogId(), parentFragment.getThreadId(), false);
+        CharSequence printString = MessagesController.getInstance(currentAccount).getPrintingString(
+                parentFragment.getDialogId(), parentFragment.getThreadId(), false);
         if (printString == null && UserObject.isBotForum(user)) {
             //if (BotForumHelper.getInstance(currentAccount).isThinking(user.id, (int) parentFragment.getTopicId())) {
             //    printString = "thinking";

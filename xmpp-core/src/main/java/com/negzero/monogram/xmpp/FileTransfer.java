@@ -24,16 +24,28 @@ public final class FileTransfer {
     public static final class Job {
         private volatile boolean cancelled;
         private volatile HttpURLConnection connection;
-        private volatile String stage = "queued", recovery;
-        private volatile int attempt;
+        private volatile HttpURLConnection uploadResponse;
+        private volatile String stage = "queued", recovery, confirmation, context;
+        private volatile int attempt,lastHttpStatus;
         private volatile long stageStarted = System.nanoTime();
         private void stage(String value) { stage=value;stageStarted=System.nanoTime(); }
         public String recoveryDiagnostic() { return recovery; }
+        public String failureDetails(Throwable error) {
+            String details=MessageFailure.describe(stage,error)+"\nAttempt: "+attempt;
+            if(lastHttpStatus>0)details+="\nLast HTTP response: "+lastHttpStatus;
+            if(recovery!=null)details+="\nPrevious recovery: "+recovery;
+            if(confirmation!=null)details+="\nUpload confirmation: "+confirmation;
+            return details;
+        }
+        public void context(int account,int message,XmppMessage.Encryption mode,boolean room) {
+            context="account="+account+" message="+message+" mode="+mode.name()+" room="+room;
+        }
         /** Compiled frames and fixed phases only: exception messages may contain signed URLs. */
         public String diagnostic(Throwable error) {
             StringBuilder text=new StringBuilder("Monogram transfer phase=").append(stage)
                     .append(" attempt=").append(attempt).append(" phase_ms=")
                     .append(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-stageStarted));
+            if(context!=null)text.append(" ").append(context);
             java.util.Set<Throwable> seen=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
             for(int depth=0;error!=null&&depth<4&&seen.add(error);depth++,error=error.getCause()) {
                 text.append("\n").append(error.getClass().getName());
@@ -41,9 +53,14 @@ public final class FileTransfer {
                 for(int i=0;i<Math.min(12,frames.length);i++)text.append("\n  at ").append(frames[i]);
             }
             if(recovery!=null)text.append("\nPrevious recovery: ").append(recovery);
+            if(confirmation!=null)text.append("\nUpload confirmation: ").append(confirmation);
             return text.toString();
         }
-        public void cancel() { cancelled = true; HttpURLConnection c = connection; if (c != null) c.disconnect(); }
+        public void cancel() {
+            cancelled = true;
+            HttpURLConnection c = connection; if (c != null) c.disconnect();
+            c = uploadResponse; if (c != null) c.disconnect();
+        }
         public boolean cancelled() { return cancelled; }
         public void check() throws InterruptedIOException {
             if (cancelled || Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Transfer cancelled");
@@ -55,6 +72,9 @@ public final class FileTransfer {
     }
     private static final ScheduledExecutorService HEADER_TIMEOUTS = Executors.newScheduledThreadPool(2, task -> {
         Thread thread = new Thread(task, "file-response-deadline"); thread.setDaemon(true); return thread;
+    });
+    private static final ExecutorService UPLOAD_RESPONSES = Executors.newFixedThreadPool(2, task -> {
+        Thread thread = new Thread(task,"file-upload-response");thread.setDaemon(true);return thread;
     });
     /** Disconnect only while waiting for headers, leaving healthy body reads on their normal timeout. */
     private static final class HeaderDeadline implements AutoCloseable {
@@ -172,28 +192,85 @@ public final class FileTransfer {
         }
         return link;
     }
-    private static boolean uploadPresent(URL url,long size,Job job)throws Exception {
+    private static boolean uploadPresent(URL url,long size,byte[] expectedDigest,Job job)throws Exception {
         String failedStage=job.stage;long failedStageStarted=job.stageStarted;
         try {
             for(int attempt=0;attempt<2;attempt++) {
                 job.check();job.stage("upload-confirmation");
                 HttpURLConnection confirmation=open(url,job);
-                try(HeaderDeadline deadline=new HeaderDeadline(confirmation,1)) {
+                HeaderDeadline deadline=new HeaderDeadline(confirmation,attempt==0 ? 1 : 5);
+                try(HeaderDeadline waiting=deadline) {
                     confirmation.setRequestMethod("HEAD");confirmation.setUseCaches(false);
                     confirmation.setRequestProperty("Accept-Encoding","identity");confirmation.setRequestProperty("Connection","close");
                     int status=confirmation.getResponseCode();long length=contentLength(confirmation);
                     boolean present=status==200 && length==size;
-                    System.err.println("Monogram upload response confirmation status="+status+" bytes="+length+" expected="+size+" present="+present);return present;
+                    job.confirmation="HEAD status="+status+" bytes="+length+" expected="+size;
+                    if(present)return true;
+                    break;
                 } catch(IOException error) {
-                    job.check();System.err.println("Monogram upload confirmation cause="+error.getClass().getSimpleName());
-                    if(error instanceof javax.net.ssl.SSLException || attempt==1)return false;
+                    job.check();job.confirmation="HEAD cause="+error.getClass().getSimpleName()+" deadline="+deadline.expired;
+                    if(error instanceof javax.net.ssl.SSLException)return false;
                 } finally {confirmation.disconnect();job.connection=null;}
             }
-            return false;
+            // Some upload endpoints omit HEAD metadata or do not implement HEAD at all.
+            // Confirm the exact uploaded bytes, never just the existence of a download URL.
+            job.check();job.stage("upload-confirmation-body");
+            HttpURLConnection confirmation=open(url,job);
+            try {
+                confirmation.setRequestMethod("GET");confirmation.setUseCaches(false);
+                confirmation.setRequestProperty("Accept-Encoding","identity");
+                confirmation.setRequestProperty("Connection","close");
+                final int status;
+                try(HeaderDeadline deadline=new HeaderDeadline(confirmation,5)) {status=confirmation.getResponseCode();}
+                job.confirmation+="; GET status="+status;
+                if(status!=200)return false;
+                java.security.MessageDigest digest=java.security.MessageDigest.getInstance("SHA-256");
+                long count=0;
+                try(IdleDeadline idle=new IdleDeadline(confirmation);InputStream in=confirmation.getInputStream()) {
+                    byte[] bytes=new byte[32768];
+                    for(int n;(n=in.read(bytes))!=-1;) {
+                        job.check();count+=n;
+                        if(count>size) {job.confirmation+=" oversized";return false;}
+                        digest.update(bytes,0,n);idle.touch();
+                    }
+                }
+                job.check();boolean matches=count==size && java.security.MessageDigest.isEqual(digest.digest(),expectedDigest);
+                job.confirmation+=" bytes="+count+" matched="+matches;
+                return matches;
+            } catch(IOException error) {
+                job.check();job.confirmation+=" cause="+error.getClass().getSimpleName();return false;
+            } finally {confirmation.disconnect();job.connection=null;}
         } finally {job.stage=failedStage;job.stageStarted=failedStageStarted;}
     }
     private static FileLink uploadToSlot(Slot slot, File file, String contentType, boolean encrypted, Job job, Progress progress) throws Exception {
         return uploadToSlot(slot,file,contentType,encrypted,job,progress,null);
+    }
+    /** A missing acknowledgement is not permission to abort a PUT the server is still committing. */
+    private static Integer uploadResponse(HttpURLConnection http,OutputStream out,URL download,long size,byte[] digest,Job job) throws Exception {
+        job.uploadResponse=http;
+        Future<Integer> response=UPLOAD_RESPONSES.submit(() -> {out.close();return http.getResponseCode();});
+        try {
+            long waitSeconds=1;
+            while(true) {
+                job.check();
+                try {
+                    Integer status=response.get(waitSeconds,TimeUnit.SECONDS);job.check();return status;
+                } catch(TimeoutException waiting) {
+                    if(response.isDone())continue;
+                    boolean present=uploadPresent(download,size,digest,job);job.check();
+                    if(response.isDone())continue;
+                    if(present)return null;
+                    // A stored object must not wait another 2/4/8 seconds just because the PUT ACK is missing.
+                } catch(ExecutionException failed) {
+                    Throwable cause=failed.getCause();
+                    if(cause instanceof Exception)throw (Exception)cause;
+                    if(cause instanceof Error)throw (Error)cause;
+                    throw new IOException("Upload response failed",cause);
+                } catch(InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();job.check();throw new InterruptedIOException("Upload interrupted");
+                }
+            }
+        } finally {response.cancel(true);job.uploadResponse=null;}
     }
     private static FileLink uploadToSlot(Slot slot, File file, String contentType, boolean encrypted, Job job, Progress progress,SlotRefresh refresh) throws Exception {
         job.check();long length=file.length(),size=length+(encrypted?16:0);
@@ -203,13 +280,15 @@ public final class FileTransfer {
         if (encrypted) { SecureRandom random = new SecureRandom(); iv = new byte[12]; key = new byte[32]; random.nextBytes(iv); random.nextBytes(key); }
         job.stage("upload-encryption");
         // Encrypt once: replay must never read changed plaintext under the same GCM nonce.
+        java.security.MessageDigest uploadedDigest=java.security.MessageDigest.getInstance("SHA-256");
         File wire = File.createTempFile("monogram-wire-", ".part", file.getAbsoluteFile().getParentFile());
         try {
             if (!wire.setReadable(false, false) || !wire.setWritable(false, false)
                     || !wire.setReadable(true, true) || !wire.setWritable(true, true)) throw new IOException("Cannot protect upload snapshot");
             try (InputStream in = new FileInputStream(file); FileOutputStream out = new FileOutputStream(wire)) {
-                copy(in, out, size, length, encrypted ? cipher(true, iv, key) : null, job, null); out.getFD().sync();
+                copy(in, new java.security.DigestOutputStream(out,uploadedDigest), size, length, encrypted ? cipher(true, iv, key) : null, job, null); out.getFD().sync();
             }
+            final byte[] expectedDigest=uploadedDigest.digest();
             try (FileInputStream input = new FileInputStream(wire)) {
                 if (!wire.delete()) throw new IOException("Cannot unlink upload snapshot");
                 java.util.ArrayList<Slot> unacknowledged=new java.util.ArrayList<>(2);
@@ -225,21 +304,27 @@ public final class FileTransfer {
                         http.setRequestProperty("Content-Type", contentType);
                         http.setRequestProperty("Connection","close");
                         for (Map.Entry<String, String> header : slot.getHeaders().entrySet()) http.addRequestProperty(header.getKey(), header.getValue());
-                        try (IdleDeadline waiting=idle; OutputStream out = http.getOutputStream()) {
+                        final OutputStream out;
+                        try (IdleDeadline waiting=idle) {
+                            out=http.getOutputStream();
                             job.stage("upload-body");
                             copy(input, out, size, size, null, job, activeProgress(progress,idle)); out.flush();
-                            bodySent=true;job.check();job.stage("upload-response");
-                            responseDeadline=new HeaderDeadline(http,attempt==0 && refresh!=null ? 1 : 5);
+                            bodySent=true;job.check();
                         }
-                        job.check();
-                        int status = http.getResponseCode();
-                        if (status != 200 && status != 201 && status != 204) throw new Failure("UPLOAD_HTTP_" + status);
+                        job.stage("upload-response");
+                        responseDeadline=new HeaderDeadline(http,30);
+                        Integer status=uploadResponse(http,out,slot.getGetUrl(),size,expectedDigest,job);
+                        if(status!=null) {
+                            job.lastHttpStatus=status;
+                            if(status!=200 && status!=201 && status!=204)throw new Failure("UPLOAD_HTTP_"+status);
+                        }
                         return encrypted ? FileLink.encrypted(link.downloadUrl, iv, key) : link;
                     } catch (IOException error) {
                         job.check();
                         boolean conflict=error instanceof Failure&&"UPLOAD_HTTP_409".equals(((Failure)error).reason);
                         if(responseDeadline!=null)responseDeadline.close();
                         retryDiagnostic(job,bodySent?"upload-response":"upload-body",error,idle);
+                        job.recovery+=" response_deadline="+(responseDeadline!=null&&responseDeadline.expired);
                         boolean canRetry=attempt==0 && refresh!=null
                                 && !(error instanceof javax.net.ssl.SSLException)
                                 && (!(error instanceof Failure)||conflict)
@@ -251,7 +336,7 @@ public final class FileTransfer {
                                 http.disconnect();job.connection=null;
                                 for(int candidate=unacknowledged.size()-1;candidate>=0;candidate--) {
                                     Slot uploaded=unacknowledged.get(candidate);
-                                    if(uploadPresent(uploaded.getGetUrl(),size,job)) {
+                                    if(uploadPresent(uploaded.getGetUrl(),size,expectedDigest,job)) {
                                         FileLink accepted=validateSlot(uploaded);
                                         return encrypted?FileLink.encrypted(accepted.downloadUrl,iv,key):accepted;
                                     }
@@ -308,7 +393,7 @@ public final class FileTransfer {
                     int status;
                     try {
                         if (recoveries > 0) deadline = new HeaderDeadline(http);
-                        status = http.getResponseCode();
+                        status = http.getResponseCode();job.lastHttpStatus=status;
                     } catch (IOException error) {
                         job.check();
                         if (recoveries == 0 || !reconnect(error, deadline)) throw error;

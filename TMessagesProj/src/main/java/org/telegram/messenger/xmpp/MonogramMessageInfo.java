@@ -24,7 +24,7 @@ import org.telegram.tgnet.TLRPC;
 public final class MonogramMessageInfo {
     private MonogramMessageInfo() {}
     public static final class Entry {
-        public static final int COPY=0,OPEN_FILE=1,OPEN_LOCATION=2;
+        public static final int COPY=0,OPEN_FILE=1,OPEN_LOCATION=2,OPEN_DETAILS=3;
         public final int icon,action;
         public final String title,value,mime;
         public Entry(int icon,String title,String value) { this(icon,title,value,COPY,null); }
@@ -56,6 +56,8 @@ public final class MonogramMessageInfo {
         add(result,R.drawable.msg_user_search,R.string.MonogramDetailsSender,metadata.get("sender"));
         add(result,R.drawable.msg_message,R.string.MonogramDetailsAddress,metadata.get("peer"));
         add(result,R.drawable.msg_secret,R.string.MonogramDetailsEncryption,metadata.get("encryption"));
+        String failure=metadata.get("failure");
+        if(failure!=null && !failure.isEmpty())result.add(new Entry(R.drawable.msg_info,"Failure details",failure,Entry.OPEN_DETAILS,null));
         for(Map.Entry<String,String> id:metadata.entrySet()) if(id.getKey().startsWith("id:"))
             result.add(new Entry(R.drawable.msg_info,"XMPP · "+id.getKey().substring(3),id.getValue()));
         String mime=message.getMimeType();TLRPC.Document document=message.getDocument();

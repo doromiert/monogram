@@ -17,12 +17,29 @@ public final class MonogramMotionPhotos {
         return message != null && message.media != null && message.media.live_photo
                 && (MonogramAttachments.has(message) || message.params != null && message.params.containsKey(SOURCE));
     }
+    // The motion-photo editor hides mute/quality controls; those conversion defaults are not edits.
     public static boolean edited(VideoEditedInfo info) {
-        return info != null && (!info.mixedSoundInfos.isEmpty() || info.mediaEntities != null || info.paintPath != null
-                || info.blurPath != null || info.filterState != null || info.cropState != null || info.startTime > 0
-                || info.endTime > 0 && info.endTime != info.estimatedDuration || info.muted
-                || info.originalWidth > 0 && info.resultWidth > 0 && info.originalWidth != info.resultWidth
-                || info.originalHeight > 0 && info.resultHeight > 0 && info.originalHeight != info.resultHeight);
+        return info != null && (!info.mixedSoundInfos.isEmpty() || info.mediaEntities != null && !info.mediaEntities.isEmpty() || info.paintPath != null
+                || info.blurPath != null || info.filterState != null && !info.filterState.isEmpty() || cropped(info) || info.startTime > 0
+                || info.endTime > 0 && info.endTime != (info.originalDuration > 0 ? info.originalDuration : info.estimatedDuration * 1000));
+    }
+    private static boolean cropped(VideoEditedInfo info) {
+        if(info.cropState==null)return false;
+        org.telegram.messenger.MediaController.CropState crop=info.cropState.clone();
+        // PhotoViewer fills these with output dimensions even when no crop was requested.
+        crop.transformWidth=0;crop.transformHeight=0;
+        return !crop.isEmpty();
+    }
+    public static void prepare(java.util.Map<String,String> params,File source,VideoEditedInfo info) {
+        params.put(SOURCE,source.getAbsolutePath());
+        params.remove(REBUILD);params.remove(STILL);
+        if(edited(info) || !isJpeg(source))params.put(REBUILD,"1");
+    }
+    public static File originalUpload(TLRPC.Message message) {
+        if(message.params==null || !message.params.containsKey(SOURCE) || "1".equals(message.params.get(REBUILD)))return null;
+        // MessageObject restores `ve`; leaving it here would convert into the original camera JPEG.
+        message.params.remove("ve");
+        return new File(message.params.get(SOURCE));
     }
     public static boolean isJpeg(File source) {
         try(InputStream input=new FileInputStream(source)) { return input.read()==255 && input.read()==216; }
@@ -103,6 +120,10 @@ public final class MonogramMotionPhotos {
             if(!temporary.renameTo(video)) throw new IOException("Cannot prepare motion photo playback");
             return video;
         } finally { temporary.delete(); }
+    }
+    /** Picker covers are temporary; a queued/retried send must own its full-resolution still. */
+    public static String retainStill(String path,File directory) throws Exception {
+        return com.negzero.monogram.xmpp.FileTransfer.snapshot(new File(path),directory,new com.negzero.monogram.xmpp.FileTransfer.Job()).getAbsolutePath();
     }
     /** Rebuild only when the user actually edited a clip. Unedited files keep every original byte. */
     static File snapshot(MonogramFileRequest request,File directory) throws Exception {

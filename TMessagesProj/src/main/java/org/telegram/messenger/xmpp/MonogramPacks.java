@@ -173,14 +173,19 @@ public final class MonogramPacks {
         private synchronized void attach(HttpsURLConnection active) throws ImportFailure { check(); if(parent!=null) parent.attach(active); connections.add(active); }
         private synchronized void detach(HttpsURLConnection active) { connections.remove(active); if(parent!=null) parent.detach(active); }
     }
+    private static final java.util.concurrent.ConcurrentHashMap<Integer,String[]> SCOPES=new java.util.concurrent.ConcurrentHashMap<>();
     private static String scope(int account) {
-        String jid = MonogramController.get(account).accountJid();
+        String jid=MonogramController.get(account).accountJid();
+        String owner=jid==null ? "" : jid;
+        return SCOPES.compute(account,(slot,old) -> old!=null && old[0].equals(owner) ? old : new String[]{owner,scopeName(account,owner)})[1];
+    }
+    static String scopeName(int account,String jid) {
         try {
-            byte[] hash = MessageDigest.getInstance("SHA-256").digest((jid == null ? "" : jid).getBytes("UTF-8"));
-            StringBuilder value = new StringBuilder(account + "-");
-            for (byte octet : hash) value.append(String.format(java.util.Locale.ROOT, "%02x", octet & 255));
-            return value.toString();
-        } catch (Exception impossible) { throw new IllegalStateException(impossible); }
+            byte[] hash=MessageDigest.getInstance("SHA-256").digest((jid==null ? "" : jid).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            char[] hex="0123456789abcdef".toCharArray(),encoded=new char[hash.length*2];
+            for(int i=0;i<hash.length;i++) {encoded[2*i]=hex[(hash[i]&255)>>>4];encoded[2*i+1]=hex[hash[i]&15];}
+            return account+"-"+new String(encoded);
+        } catch(java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
     }
     private static File directory(String scope) { return new File(ApplicationLoader.applicationContext.getFilesDir(), "monogram-packs/" + scope); }
     private static SharedPreferences preferences(int account) {

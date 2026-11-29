@@ -155,6 +155,8 @@ public final class MonogramMessageDetailsPopup {
         if(entry.action==MonogramMessageInfo.Entry.OPEN_FILE) {
             java.io.File file=new java.io.File(entry.value);
             AndroidUtilities.openForView(file,file.getName(),entry.mime,fragment.getParentActivity(),provider,false);
+        } else if(entry.action==MonogramMessageInfo.Entry.OPEN_DETAILS) {
+            org.telegram.ui.MonogramDebugActivity.showText(fragment,entry.title,entry.value);
         } else if(entry.action==MonogramMessageInfo.Entry.OPEN_LOCATION) {
             try { fragment.getParentActivity().startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("geo:"+entry.value.replace(", ",",")))); }
             catch(android.content.ActivityNotFoundException | SecurityException missing) { BulletinFactory.of(fragment).createErrorBulletin(LocaleController.getString(R.string.MonogramNoMapsApp)).show(); }

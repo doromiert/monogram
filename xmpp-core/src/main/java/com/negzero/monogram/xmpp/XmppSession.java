@@ -58,6 +58,7 @@ public final class XmppSession implements AutoCloseable {
         default void readSyncChanged() {}
         default void blockedChanged(List<String> addresses) {}
         default void reactionRejected(String from,String id) {}
+        default void messageRejected(String from,String id,String condition,String type) {}
         default void contactRequest(String address,boolean pending) {}
         default void typing(EntityBareJid jid, boolean composing) {}
         default void roomTyping(org.jxmpp.jid.EntityFullJid occupant, boolean composing) {}
@@ -278,6 +279,7 @@ public final class XmppSession implements AutoCloseable {
         org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(connection).addFeature(MessageReactions.NAMESPACE);
         org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(connection).addFeature(PollDefinition.NAMESPACE);
         org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(connection).addFeature(FileShare.NAMESPACE);
+        org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(connection).addFeature(FileShare.VOICE);
         org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(connection).addFeature(MessageReceipt.MARKERS);
         org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(connection).addFeature(ReplyReference.FALLBACK);
         ReconnectionManager.getInstanceFor(connection).enableAutomaticReconnection();
@@ -384,8 +386,11 @@ public final class XmppSession implements AutoCloseable {
         connection.addAsyncStanzaListener(stanza -> receipt((Message) stanza), stanza -> stanza instanceof Message
                 && (((Message) stanza).hasExtension("received", "urn:xmpp:receipts") || ((Message) stanza).hasExtension("displayed", MessageReceipt.MARKERS)));
         connection.addAsyncStanzaListener(stanza -> {
-            if(stanza.getFrom()!=null && stanza.getStanzaId()!=null)
+            if(stanza.getFrom()!=null && stanza.getStanzaId()!=null) {
                 listener.reactionRejected(stanza.getFrom().toString(),stanza.getStanzaId());
+                org.jivesoftware.smack.packet.StanzaError error=stanza.getError();
+                if(error!=null)listener.messageRejected(stanza.getFrom().toString(),stanza.getStanzaId(),error.getCondition().toString(),error.getType().toString());
+            }
         }, stanza -> stanza instanceof Message && ((Message)stanza).getType()==Message.Type.error);
         connection.addAsyncStanzaListener(stanza -> {
             Message message = (Message) stanza;

@@ -639,6 +639,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     public static class SendingMediaInfo {
         public Uri uri;
         public String imagePath;
+        public org.telegram.messenger.xmpp.MonogramHdr.Source hdrSource;
         public String path;
         public String caption;
         public String thumbPath;
@@ -1580,6 +1581,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     }
 
     private void monogramVideoFailed(MessageObject message) {
+        org.telegram.messenger.xmpp.MonogramController.get(currentAccount).mediaPreparationFailed(message.getId(),message.getDialogId());
         if(!TextUtils.isEmpty(message.messageOwner.attachPath)) ImageLoader.getInstance().setFileProgress(message.messageOwner.attachPath,-1,0);
         getMessagesStorage().markMessageAsSendError(message.messageOwner, 0);
         message.messageOwner.send_state = MessageObject.MESSAGE_SEND_STATE_SEND_ERROR;
@@ -5318,9 +5320,13 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 if (params != null && params.containsKey(org.telegram.messenger.xmpp.MonogramForwarding.SOURCE)) {
                     monogramSource = org.telegram.messenger.xmpp.MonogramController.get(currentAccount).forwardSource(params);
                 }
-                boolean motion = params != null && params.containsKey(org.telegram.messenger.xmpp.MonogramMotionPhotos.SOURCE);
-                if (motion && !"1".equals(params.get(org.telegram.messenger.xmpp.MonogramMotionPhotos.REBUILD))) {
-                    monogramSource = new File(params.get(org.telegram.messenger.xmpp.MonogramMotionPhotos.SOURCE));
+                if(org.telegram.messenger.xmpp.MonogramHdr.keepOriginalVideo(videoEditedInfo)
+                        && !TextUtils.isEmpty(videoEditedInfo.originalPath))monogramSource=new File(videoEditedInfo.originalPath);
+                String originalHdr=params==null?null:params.get(org.telegram.messenger.xmpp.MonogramHdr.SOURCE);
+                if(originalHdr!=null && new File(originalHdr).isFile())monogramSource=new File(originalHdr);
+                File originalMotion = org.telegram.messenger.xmpp.MonogramMotionPhotos.originalUpload(newMsg);
+                if (originalMotion != null) {
+                    monogramSource = originalMotion;
                     videoEditedInfo = null;
                 }
                 if (!audioSource && monogramSource != null) newMsg.attachPath = monogramSource.getAbsolutePath();
@@ -5431,13 +5437,14 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 }
                 if (monogramFile) {
                     String mime = photo != null || params != null && params.containsKey(org.telegram.messenger.xmpp.MonogramMotionPhotos.SOURCE) ? "image/jpeg" : document.mime_type;
+                    if(params!=null && params.containsKey(org.telegram.messenger.xmpp.MonogramHdr.MIME))mime=params.get(org.telegram.messenger.xmpp.MonogramHdr.MIME);
                     boolean supported = scheduleDate == 0 && ttl == 0 && stars == 0 && pollSendParams == null
                             && quick_reply_shortcut == null && quick_reply_shortcut_id == 0;
                     final MessageObject outgoing = newMsgObj;
                     final String contentType = mime == null ? "application/octet-stream" : mime, outgoingCaption = monogramCaption;
                     final HashMap<String, String> outgoingParams = params;
                     final File source = monogramSource;
-                    final boolean convert = supported && videoEditedInfo != null && videoEditedInfo.needConvert();
+                    final boolean convert = supported && videoEditedInfo != null && videoEditedInfo.needConvert() && !org.telegram.messenger.xmpp.MonogramHdr.keepOriginalVideo(videoEditedInfo);
                     Runnable sendFile = () -> {
                         org.telegram.messenger.xmpp.MonogramFileRequest request = new org.telegram.messenger.xmpp.MonogramFileRequest(
                                 outgoing.messageOwner, convert ? new File(outgoing.messageOwner.attachPath) : source, contentType, outgoingCaption, supported);
@@ -10918,12 +10925,11 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
 
             for (int a = 0; a < count; a++) {
                 final SendingMediaInfo info = media.get(a);
+                if(!info.isVideo && !forceDocument && !TextUtils.isEmpty(org.telegram.messenger.xmpp.MonogramController.get(accountInstance.getCurrentAccount()).accountJid()))
+                    info.hdrSource=org.telegram.messenger.xmpp.MonogramHdr.captureOriginal(TextUtils.isEmpty(info.imagePath)?info.path:info.imagePath,info.uri);
                 if (info.path != null && info.isLivePhoto && !info.discardLivePhoto && !DialogObject.isEncryptedDialog(dialogId)) {
                     if (info.params == null) info.params = new HashMap<>();
-                    info.params.put(org.telegram.messenger.xmpp.MonogramMotionPhotos.SOURCE, info.path);
-                    if (org.telegram.messenger.xmpp.MonogramMotionPhotos.edited(info.videoEditedInfo)
-                            || !org.telegram.messenger.xmpp.MonogramMotionPhotos.isJpeg(new File(info.path)))
-                        info.params.put(org.telegram.messenger.xmpp.MonogramMotionPhotos.REBUILD, "1");
+                    org.telegram.messenger.xmpp.MonogramMotionPhotos.prepare(info.params,new File(info.path),info.videoEditedInfo);
                 }
                 if (info.path != null && info.isLivePhoto && info.discardLivePhoto) {
                     final File wholeFile = new File(info.path);
@@ -11491,7 +11497,15 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                 params.put(org.telegram.messenger.xmpp.MonogramMotionPhotos.SOURCE, info.params.get(org.telegram.messenger.xmpp.MonogramMotionPhotos.SOURCE));
                                 if (info.params.containsKey(org.telegram.messenger.xmpp.MonogramMotionPhotos.REBUILD))
                                     params.put(org.telegram.messenger.xmpp.MonogramMotionPhotos.REBUILD, "1");
-                                if (info.coverPath != null) params.put(org.telegram.messenger.xmpp.MonogramMotionPhotos.STILL, info.coverPath);
+                                if (params.containsKey(org.telegram.messenger.xmpp.MonogramMotionPhotos.REBUILD)) {
+                                    String coverPath=info.coverPath!=null ? info.coverPath : info.imagePath!=null ? info.imagePath : params.get(org.telegram.messenger.xmpp.MonogramMotionPhotos.SOURCE);
+                                    try {
+                                        params.put(org.telegram.messenger.xmpp.MonogramMotionPhotos.STILL,org.telegram.messenger.xmpp.MonogramMotionPhotos.retainStill(coverPath,ApplicationLoader.applicationContext.getCacheDir()));
+                                    } catch(Exception missingCover) {
+                                        FileLog.e(missingCover);
+                                        if(coverPath!=null)params.put(org.telegram.messenger.xmpp.MonogramMotionPhotos.STILL,coverPath);
+                                    }
+                                }
                             }
                             final Bitmap thumbFinal = thumb;
                             final String thumbKeyFinal = thumbKey;
@@ -11699,6 +11713,10 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                 final TLRPC.TL_photo photoFinal = photo;
                                 final String parentFinal = parentObject;
                                 final HashMap<String, String> params = new HashMap<>();
+                                if(info.hdrSource!=null){
+                                    params.put(org.telegram.messenger.xmpp.MonogramHdr.SOURCE,info.hdrSource.path);
+                                    params.put(org.telegram.messenger.xmpp.MonogramHdr.MIME,info.hdrSource.mime);
+                                }
                             org.telegram.messenger.xmpp.MonogramMediaDrafts.mergeParams(params,info.params);
                                 final Bitmap[] bitmapFinal = new Bitmap[1];
                                 final String[] keyFinal = new String[1];
