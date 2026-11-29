@@ -102,6 +102,8 @@ public final class MonogramController {
     private final Runnable scheduledWake = this::drainScheduledMessages;
     private final java.util.concurrent.atomic.AtomicBoolean scheduledDrainQueued=new java.util.concurrent.atomic.AtomicBoolean();
 
+    private final MonogramChatCache chatCache = new MonogramChatCache();
+
     private MonogramController(int account) {
         this.account = account;
         preferences = ApplicationLoader.applicationContext.getSharedPreferences("monogram-" + account, Context.MODE_PRIVATE);
@@ -118,6 +120,10 @@ public final class MonogramController {
         AndroidUtilities.runOnUIThread(() -> {
             NotificationCenter.getInstance(account).addObserver(this::historyMediaLoaded,NotificationCenter.messagesDidLoad);
             NotificationCenter.getInstance(account).addObserver(this::sentLinkPreview,NotificationCenter.messageReceivedByServer);
+            for (int event : new int[]{NotificationCenter.didReceiveNewMessages, NotificationCenter.replaceMessagesObjects,
+                    NotificationCenter.messagesDeleted, NotificationCenter.removeAllMessagesFromDialog,
+                    NotificationCenter.messageReceivedByServer, NotificationCenter.messageSendError})
+                NotificationCenter.getInstance(account).addObserver(this::chatCacheChanged,event);
         });
     }
     public final com.negzero.monogram.xmpp.XmppDebugLog debugLog=new com.negzero.monogram.xmpp.XmppDebugLog();
@@ -1627,6 +1633,39 @@ public final class MonogramController {
     public TLRPC.Document customEmoji(long id) { return store.customEmoji(id); }
     private final MonogramOutbox outbox=new MonogramOutbox();
     public boolean foldedSentMessage(int id) { return outbox.foldedMessage(id); }
+    public void rememberChat(int guid,long peer,java.util.List<MessageObject> messages,int anchor,boolean latest,boolean oldest) {
+        if(!accountJid().isEmpty()) chatCache.remember(guid,peer,messages,anchor,latest,oldest);
+    }
+    public boolean loadCachedHistory(long peer,int offset,int count,int type,int guid,int loadIndex,Runnable fallback) {
+        chatCache.opened(guid,peer);
+        if(chatCache.page(peer,offset,count,type)==null) return false;
+        final long owner=accountEpoch;
+        // ChatActivity must finish registering its load index before receiving this notification.
+        AndroidUtilities.runOnUIThread(() -> {
+            if(owner!=accountEpoch) return;
+            MonogramChatCache.Page page=chatCache.page(peer,offset,count,type);
+            if(page==null) { fallback.run();return; }
+            calendarHistory.remove(peer);calendarWindows.remove(peer);visibleHistory.remove(peer);
+            NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.messagesDidLoad,
+                    peer,count,page.messages,false,0,0,0,0,type,page.end,guid,loadIndex,offset,0,0);
+        },1);
+        return true;
+    }
+    @SuppressWarnings("unchecked")
+    private void chatCacheChanged(int event,int currentAccount,Object... args) {
+        if(currentAccount!=account) return;
+        if(event==NotificationCenter.messagesDeleted) {
+            if(args.length>2 && Boolean.TRUE.equals(args[2])) return;
+            chatCache.deleted((java.util.Collection<Integer>)args[0]);
+        } else if(event==NotificationCenter.replaceMessagesObjects) {
+            chatCache.replace(((Number)args[0]).longValue(),(java.util.List<MessageObject>)args[1],args.length>2 && Boolean.TRUE.equals(args[2]));
+        } else if(event==NotificationCenter.messageReceivedByServer) {
+            if(args.length>3) chatCache.invalidate(((Number)args[3]).longValue());
+        } else if(event==NotificationCenter.messageSendError) {
+            // A queued native message may have changed state outside the current fragment.
+            chatCache.clear();
+        } else if(args.length>0 && args[0] instanceof Number) chatCache.invalidate(((Number)args[0]).longValue());
+    }
     public void loadHistory(long peer, int offset, int count, int loadType, java.util.function.BiConsumer<TLRPC.messages_Messages, Boolean> completed) {
         loadHistory(peer,offset,count,loadType,0,completed);
     }
@@ -1975,7 +2014,7 @@ public final class MonogramController {
             XmppSession current=session;if(current!=null) current.setDisplayedMarkersEnabled(false);
         }
         AndroidUtilities.runOnUIThread(ApplicationLoader::startPushService);
-        synchronized(profileLoads) { accountEpoch++;profileLoads.clear(); } pendingSends.clear(); verifiedRoomTrustMembers.clear(); queuedEncryption.clear(); queuedPinnedEncryption.clear(); queuedLocalIds.clear(); queuedCaptions.clear(); queuedXmrPolicies.clear(); queuedSecurityParams.clear(); outbox.clear();
+        synchronized(profileLoads) { accountEpoch++;profileLoads.clear(); } pendingSends.clear(); verifiedRoomTrustMembers.clear(); queuedEncryption.clear(); queuedPinnedEncryption.clear(); queuedLocalIds.clear(); queuedCaptions.clear(); queuedXmrPolicies.clear(); queuedSecurityParams.clear(); outbox.clear(); chatCache.clear();
         for(TranslationRequest translation:translationRequests.values()) translation.cancel();
         translationRequests.clear();
         try { MonogramTranslation.clearConfiguration(account); }

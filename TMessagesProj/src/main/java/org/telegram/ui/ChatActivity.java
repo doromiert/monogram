@@ -29430,6 +29430,17 @@ public class ChatActivity extends BaseFragment implements
 
     @Override
     public void onPause() {
+        if (chatMode == MODE_DEFAULT && threadMessageId == 0 && !inPreviewMode && !messages.isEmpty()) {
+            int anchor = 0;
+            if (chatListView != null) for (int i = 0; i < chatListView.getChildCount(); i++) {
+                View child = chatListView.getChildAt(i);
+                if (child instanceof ChatMessageCell && ((ChatMessageCell)child).getMessageObject() != null) {
+                    anchor = ((ChatMessageCell)child).getMessageObject().getId(); break;
+                }
+            }
+            org.telegram.messenger.xmpp.MonogramController.get(currentAccount).rememberChat(
+                    classGuid,dialog_id,messages,anchor,forwardEndReached[0],endReached[0]);
+        }
         if(monogramTrustPrompt!=null)monogramTrustPrompt.pause();
         if (moneroClaimFlow != null) moneroClaimFlow.pause();
         if (chatAttachAlert != null && chatAttachAlert.getCurrentAttachLayout() instanceof org.telegram.ui.Components.ChatAttachAlertGramLayout)

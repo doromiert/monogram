@@ -19,7 +19,7 @@ import org.telegram.tgnet.TLRPC;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest=Config.NONE,sdk=36,application=android.app.Application.class,
         shadows={MonogramHistoryNavigationTest.Controller.class,MonogramHistoryNavigationTest.Storage.class,MonogramHistoryNavigationTest.Base.class,
-                MonogramHistoryNavigationTest.Queue.class,MonogramHistoryNavigationTest.Utility.class})
+                MonogramHistoryNavigationTest.Queue.class,MonogramHistoryNavigationTest.Utility.class,MonogramMediaDraftsTest.NativeMessage.class,MonogramHistoryNavigationTest.Ui.class})
 public class MonogramHistoryNavigationTest {
     @Implements(value=MonogramController.class,isInAndroidSdk=false)
     public static class Controller { @Implementation public void __constructor__(int account) {} }
@@ -43,6 +43,11 @@ public class MonogramHistoryNavigationTest {
         public boolean isShutdown() { return false; } public boolean isTerminated() { return false; }
         public boolean awaitTermination(long timeout,TimeUnit unit) { return true; }
     }
+    @Implements(value=AndroidUtilities.class,isInAndroidSdk=false)
+    public static class Ui {
+        @Implementation public static void __staticInitializer__() {}
+        @Implementation public static void runOnUIThread(Runnable task,long delay) { ApplicationLoader.applicationHandler.postDelayed(task,delay); }
+    }
     private Context context;private MonogramStore store;private long self,peer;
     @Before public void setup() {
         context=RuntimeEnvironment.getApplication();ApplicationLoader.applicationContext=context;BuildVars.LOGS_ENABLED=false;context.deleteDatabase("history-navigation.db");
@@ -63,6 +68,29 @@ public class MonogramHistoryNavigationTest {
         ReflectionHelpers.setField(controller,"calendarWindows",new ConcurrentHashMap<>());
         android.content.SharedPreferences preferences=context.getSharedPreferences("navigation-controller",0);preferences.edit().clear().putString("jid","alice@example.org").commit();ReflectionHelpers.setField(controller,"preferences",preferences);
         ReflectionHelpers.setStaticField(Utilities.class,"stageQueue",Shadow.newInstanceOf(DispatchQueue.class));return controller;
+    }
+    @Test public void cachedReopenDeliversBeforeBlockedHistoryQueuesAndKeepsNativeLoadIdentity() {
+        MonogramController controller=controller();MonogramChatCache cache=new MonogramChatCache();
+        ReflectionHelpers.setField(controller,"chatCache",cache);
+        ReflectionHelpers.setStaticField(ApplicationLoader.class,"applicationHandler",new android.os.Handler(android.os.Looper.getMainLooper()));
+        ReflectionHelpers.setField(controller,"cacheWorker",new Inline() { public void execute(Runnable task) { throw new AssertionError("Reopen joined the disk queue"); } });
+        ArrayList<MessageObject> rows=new ArrayList<>();
+        for(int id=30;id>0;id--) {
+            MessageObject row=new MessageObject(0,new TLRPC.TL_message(),false,false);row.messageOwner=new TLRPC.TL_message();
+            row.messageOwner.id=id;row.messageOwner.dialog_id=peer;row.type=0;rows.add(row);
+        }
+        cache.opened(41,peer);controller.rememberChat(41,peer,rows,30,true,true);
+        List<Object[]> delivered=new ArrayList<>();
+        NotificationCenter.NotificationCenterDelegate observer=(event,account,args)->delivered.add(args);
+        NotificationCenter.getInstance(0).addObserver(observer,NotificationCenter.messagesDidLoad);
+        try {
+            assertTrue(controller.loadCachedHistory(peer,0,25,2,42,7,()->{throw new AssertionError("Unexpected cache miss");}));
+            assertTrue(delivered.isEmpty()); // Do not race ChatActivity's waitingForLoad registration.
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(2));
+            assertEquals(1,delivered.size());Object[] args=delivered.get(0);
+            assertEquals(peer,args[0]);assertEquals(42,args[10]);assertEquals(7,args[11]);assertEquals(2,args[8]);
+            assertSame(rows.get(0),((List<?>)args[2]).get(0));
+        } finally { NotificationCenter.getInstance(0).removeObserver(observer,NotificationCenter.messagesDidLoad); }
     }
     @Test public void messageJumpCannotRetainAnotherDateWindowsRowsOrCursorsWhenOffline() throws Exception {
         int latest=message("latest",900),target=message("target",500),older=message("older",100);

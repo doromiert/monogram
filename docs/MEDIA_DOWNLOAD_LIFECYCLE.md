@@ -226,3 +226,25 @@ to the same conversation. These caches are local and do not sync remote URLs.
 Android's mutable user records are serialized once before allocating a native
 buffer: a presence/status change between an earlier size calculation and a second
 serialization cannot overflow or leave a truncated profile in the native cache.
+
+
+### 0.2.245: immediate reopen of an unchanged mobile chat
+
+The 0.2.244 archive fix removed the 22.424-second remote archive wait and restored
+complete local history. A later phone trace still showed a 1.969-second initial
+page queued behind an older-page load. The Android adapter now retains native
+MessageObject snapshots when a chat pauses: up to four chats, each with at most
+50 latest rows and 100 rows around the visible anchor. No views or image buffers
+are retained by this cache. A matching initial/anchor page is delivered on the
+next UI turn, without waiting for disk, message reconstruction, or MAM. Other
+pages continue through the normal history path; gaps between the two retained
+windows are never combined into a fake contiguous page.
+
+Fresh incoming rows and send acknowledgements invalidate the peer. Download/edit
+replacements update retained rows; deletions remove them. Account reset revokes
+old fragments as snapshot producers. Presence, theme and wallpaper changes do not
+evict these messages. The cache is bounded and process-local; cold process starts,
+eviction, new content, and explicit date searches still use the normal loader.
+Tests cover retained media/reply state, account isolation, window boundaries,
+updates/deletions, and delivery while the history executor rejects all work.
+Physical-phone latency after this change remains a user acceptance check.
