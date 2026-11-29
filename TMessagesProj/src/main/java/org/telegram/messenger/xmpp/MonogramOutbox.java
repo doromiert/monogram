@@ -10,9 +10,9 @@ import org.telegram.tgnet.TLRPC;
 final class MonogramOutbox {
     private final LinkedHashMap<Integer,TLRPC.Message> completed = new LinkedHashMap<>();
     private final java.util.LinkedHashSet<Integer> folded=new java.util.LinkedHashSet<>();
-    synchronized void folded(int localId) {
-        if(localId>=0) return;
-        folded.add(localId);completed.remove(localId);
+    synchronized void folded(int localId,int serverId) {
+        if(localId<0) {folded.add(localId);completed.remove(localId);}
+        if(serverId>0) folded.add(serverId);
         while(folded.size()>1024) folded.remove(folded.iterator().next());
     }
     synchronized void completed(int localId,TLRPC.Message message) {
@@ -20,6 +20,7 @@ final class MonogramOutbox {
         completed.put(localId,message);
         while(completed.size()>1024) completed.remove(completed.keySet().iterator().next());
     }
+    synchronized boolean foldedMessage(int id) { return folded.contains(id); }
     synchronized void clear() { completed.clear();folded.clear(); }
     synchronized void merge(long peer,ArrayList<TLRPC.Message> history,ArrayList<TLRPC.Message> pending) {
         HashSet<Integer> ids=new HashSet<>();

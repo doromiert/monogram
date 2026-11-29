@@ -36,7 +36,7 @@ public class MonogramMediaCounterTest {
             long start=System.nanoTime();
             for(int i=0;i<1000;i++)try(android.database.Cursor row=db.rawQuery(sql,new String[]{"-1","archive-"+(10000+i%100)})) {assertTrue(row.moveToFirst());assertEquals(10000+i%100,row.getInt(0));}
             System.out.println("Indexed reply lookups1000: "+(System.nanoTime()-start)/1000000+"ms");
-            assertEquals(39,db.getVersion());
+            assertEquals(40,db.getVersion());
         } finally {context.deleteDatabase(name);}
     }
 

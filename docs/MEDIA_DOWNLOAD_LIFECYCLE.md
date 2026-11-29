@@ -114,3 +114,115 @@ body. Results: accepted-object confirmation6020ms, GET recovery6303ms, healthy
 slow PUT3309ms; exact plaintext, one PUT, two bounded GETs, no partial files. This
 validates Android socket/disconnect behavior, not the real remote server's cause.
 The physical phone was not accessed after the user departed.
+
+### Inconclusive upload confirmation (0.2.231 candidate)
+
+The Android 37 report on 0.2.230 failed in `upload-response` on the second
+attempt, after the request body had been written. This precedes sending the
+encrypted attachment link. The same video reportedly succeeds with another
+Legacy OMEMO contact; the captured evidence does not establish the cause of
+that recipient-specific difference or the remote HEAD response.
+
+After both PUT acknowledgements fail, an inconclusive HEAD check now falls back
+to a streamed GET of the validated download URL. Recovery requires the exact
+wire length and SHA-256 of the immutable uploaded bytes. The digest is computed
+during preparation, without another source-file pass. TLS validation, bounded
+reads, cancellation and fresh-slot retries remain enforced. Diagnostics retain
+response-deadline state, confirmation outcomes and numeric account/message IDs,
+without URLs, file keys or contact addresses.
+
+All 24 `FileTransferRecoveryTest` cases pass, including unsupported HEAD with
+matching ciphertext and rejection of altered same-length ciphertext. This is a
+candidate recovery improvement; the affected contact still needs a live retry.
+Desktop uses a separate transport and does not yet implement this exact-byte
+readback fallback.
+
+### Durable failure details (0.2.232)
+
+Native Message Details now includes a Failure details entry. It opens the
+existing selectable diagnostic dialog with Copy; long-press copies the complete
+record too. Metadata reads stay on the cache worker. The account-local store
+retains the latest four bounded failure records for up to 512 messages, including
+negative Telegram outbox IDs. A successful retry moves those records to the
+committed XMPP message ID rather than discarding them.
+
+Upload/download failures retain the fixed transport phase, attempt, recovery and
+confirmation outcome, exception class and HTTP failure code. Encryption-preflight
+and message-send errors retain their operation and fixed encryption reason or
+XMPP condition/type. Received message-error stanzas are associated only with a
+matching own wire ID and an expected recipient or server sender. Arbitrary
+descriptive server text, raw stanzas, file URLs, credentials and encryption keys
+are excluded. Historical failures that were never recorded cannot be recovered.
+
+
+### Non-destructive upload confirmation (local 0.2.237)
+
+The Android17/API37 0.2.236 motion-photo upload reached the network with12,825,031
+ciphertext bytes. Both attempts failed in `upload-response` with the client
+`response_deadline=true`; HEAD and GET then returned410. The1s/5s forced PUT
+response deadlines were not a reliable indication that a server had failed.
+Writing/flushing the body does not establish server-side commit.
+
+A bounded response reader now handles stream close/response headers while the
+file worker probes the validated download URL after1s and backs off between
+probes. The original PUT remains alive under the normal30s response bound while
+the server is still committing. Confirmation uses200 plus exact wire length,
+or bounded exact-ciphertext SHA256 readback when HEAD cannot establish presence.
+Cancellation closes both pending PUT and confirmation connections. An actual
+HTTP refusal/TLS failure still fails closed; a real recoverable transport failure
+or409 can obtain one fresh slot and replay the existing immutable ciphertext.
+There is no second encryption/nonce reuse with changed source bytes.
+
+Thirty host transport-test executions pass, including a12.8MB pending object
+that returns410 until a6.2s commit, blocked stream close, lost ACK readback with
+one PUT, cancellation, same-length wrong ciphertext, explicit refusals and TLS
+failures. Eleven motion-photo regressions still pass. The remote server's actual
+commit timing remains unmeasured; the phone reports prove our prior timers fired,
+not why that server failed to acknowledge before them. User acceptance of the
+new policy remains pending.
+
+Final APK0.2.237 also passes actual API36 Android HTTPS using its packaged
+transport classes and a private synthetic local TLS server: accepted object with
+a missing PUT acknowledgement confirmed2021ms; inactive encrypted GET
+recovered6303ms; already-stored slow acknowledgement completed1508ms;12.8MB
+delayed server commit completed7441ms. Exact decrypted bytes, one PUT per object
+and no partial files are asserted. The standalone fixture exits after all checks
+so runtime background threads cannot keep the test process alive. The exact
+signed afatDebug APK survives63.0s/61PID samples with no app crash or restart.
+Identity/key/native baseline/16KiB checks pass. Artifact:
+`.state/monogram-0.2.237-arm64.apk`, SHA256
+`9f45b75596ae8519f1067f96a64507745dbaca829c92bbe2c5aee9698750bdad`.
+Installed over236 preserving phone UID10467; actual server acceptance remains
+the user's next check. No GitHub release or real contact-message test was made.
+
+## Cached media and live-chat refresh (0.2.244)
+
+Successfully folded Legacy caption companions retain both their native local ID
+and committed server ID. A second native acknowledgement cannot restore the hidden
+caption after its deletion notification. Attachment replacement retains freshly
+computed local-file availability instead of restoring the old undownloaded state.
+Round-video filenames already carried by the authenticated sharing description
+select the native circular download placeholder before the bytes arrive.
+
+A cached scroll/reply anchor loads its local chronological window immediately.
+It does not wait for MAM before/after requests or restrict cached rows to those
+returned by that remote window. Explicit calendar navigation retains archive
+queries and cursor validation. The phone baseline waited22.424s for a restored
+anchor; the regression refuses any archive-executor task on that cached path.
+
+Received stickers with SHA-256 use an account-private content cache independent
+of their download URL. Every hit is verified against the authenticated sharing
+metadata; missing hashes retain the URL-specific path. Existing URL caches warm
+the new content cache lazily. Ordinary attachments retain their current policy.
+Sender upload references are bounded to256 and scoped to account, conversation
+and encrypted/plain mode. A two-second HEAD probe must confirm HTTP200 and the
+expected wire size (plaintext size plus the AES-GCM tag when encrypted). A miss,
+unsupported HEAD, timeout or size mismatch takes the normal fresh-upload path.
+No plaintext hash, encryption key fragment, pack manifest or account address is
+sent in that probe. Recipients still authenticate/decrypt and verify the bytes;
+HEAD establishes availability, not file integrity. Reusing ciphertext is limited
+to the same conversation. These caches are local and do not sync remote URLs.
+
+Android's mutable user records are serialized once before allocating a native
+buffer: a presence/status change between an earlier size calculation and a second
+serialization cannot overflow or leave a truncated profile in the native cache.

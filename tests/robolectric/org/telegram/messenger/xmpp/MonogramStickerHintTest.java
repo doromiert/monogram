@@ -17,8 +17,11 @@ import org.telegram.messenger.MessageObject;
 import org.telegram.tgnet.TLRPC;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(manifest=Config.NONE,sdk=36,application=android.app.Application.class,shadows={MonogramStickerHintTest.MessageShell.class,MonogramStickerHintTest.ConfigShell.class})
+@Config(manifest=Config.NONE,sdk=36,application=android.app.Application.class,shadows={MonogramStickerHintTest.MessageShell.class,MonogramStickerHintTest.ConfigShell.class,MonogramStickerHintTest.WalletShell.class})
 public class MonogramStickerHintTest {
+    @org.robolectric.annotation.Implements(value=MonogramXmr.class,isInAndroidSdk=false)
+    public static class WalletShell { @org.robolectric.annotation.Implementation public static boolean enabled(int account){return false;} }
+
     @org.robolectric.annotation.Implements(value=MessageObject.class,isInAndroidSdk=false)
     public static class MessageShell {
         @org.robolectric.annotation.RealObject MessageObject real;
@@ -131,4 +134,11 @@ public class MonogramStickerHintTest {
         assertFalse(MessageObject.isStickerDocument(store.getMessage(id,self).media.document));assertNull(store.sharing(id));assertTrue(file.isFile());
         store.save(message("old",link,true));assertTrue(MessageObject.isStickerDocument(store.getMessage(id,self).media.document));
     }
+    @Test public void roundVideoUsesCircularPlaceholderBeforeAnyBytesAreDownloaded() {
+        TLRPC.MessageMedia media=MonogramAttachments.remoteMedia(123,"round_video_42.mp4","video/mp4",500);
+        assertTrue(((TLRPC.TL_documentAttributeVideo)media.document.attributes.get(1)).round_message);
+        TLRPC.MessageMedia ordinary=MonogramAttachments.remoteMedia(124,"movie.mp4","video/mp4",500);
+        assertFalse(((TLRPC.TL_documentAttributeVideo)ordinary.document.attributes.get(1)).round_message);
+    }
+
 }

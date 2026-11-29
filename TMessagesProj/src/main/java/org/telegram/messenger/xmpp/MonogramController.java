@@ -1626,6 +1626,7 @@ public final class MonogramController {
     }
     public TLRPC.Document customEmoji(long id) { return store.customEmoji(id); }
     private final MonogramOutbox outbox=new MonogramOutbox();
+    public boolean foldedSentMessage(int id) { return outbox.foldedMessage(id); }
     public void loadHistory(long peer, int offset, int count, int loadType, java.util.function.BiConsumer<TLRPC.messages_Messages, Boolean> completed) {
         loadHistory(peer,offset,count,loadType,0,completed);
     }
@@ -1644,14 +1645,16 @@ public final class MonogramController {
             if(window!=null && !window.cachedOnly() && window.ids().contains(offset)) {
                 loadHistory(peer,offset,count,loadType,date,epoch,new ArrayList<>(),window,completed);return;
             }
+            // Restoring a cached scroll/reply position must not wait for two MAM round trips.
             calendarHistory.add(peer);visibleHistory.remove(peer);
             final MonogramCalendarWindow target=new MonogramCalendarWindow();calendarWindows.put(peer,target);
             cacheWorker.execute(() -> {
                 try {
                     if(!currentCalendar(peer,target,epoch,own,expected,connectionEpoch)) throw new IllegalStateException("History target changed");
-                    TLRPC.Message anchor=store.historyAround(peer,self,offset,1).get(0);
-                    String cursor=store.navigationArchiveId(peer,offset);
-                    loadNavigationHistory(peer,offset,count,3,anchor.date,cursor,epoch,own,expected,connectionEpoch,target,completed);
+                    ArrayList<TLRPC.Message> cached=store.historyAround(peer,self,offset,count);
+                    java.util.Set<Integer> ids=new java.util.LinkedHashSet<>();for(TLRPC.Message message:cached)ids.add(message.id);
+                    target.cached(ids);
+                    loadHistory(peer,offset,count,loadType,date,epoch,new ArrayList<>(),target,completed);
                 } catch(Exception unavailable) {
                     if(calendarWindows.remove(peer,target)) calendarHistory.remove(peer);
                     Utilities.stageQueue.postRunnable(() -> completed.accept(new TLRPC.TL_messages_messages(),true));
@@ -3094,7 +3097,7 @@ public final class MonogramController {
         FileLink link=FileLink.parse(address);
         com.negzero.monogram.xmpp.FileShare sharing=store.sharing(id);
         if(sharing!=null && !address.equals(sharing.link.wireUrl)) throw new java.io.IOException("Attachment reference changed");
-        boolean cached=store.hasCachedAttachment(address,request.file);
+        boolean cached=sharing==null ? store.hasCachedAttachment(address,request.file) : store.hasCachedAttachment(sharing,request.file);
         if(cached && sharing!=null) {
             try { sharing.verify(request.file,request.job); }
             catch(java.io.IOException invalid) { request.job.check();cached=false; }
@@ -3199,9 +3202,18 @@ public final class MonogramController {
                     snapshot = MonogramMotionPhotos.snapshot(request, ApplicationLoader.applicationContext.getCacheDir());
                 }
                 uploadProgress.update(0,snapshot.length());
-                FileLink link = FileTransfer.upload(expected.connection(), snapshot, modern ? java.util.UUID.randomUUID()+".bin" : uploadName,
+                boolean sticker=request.message.media!=null && MonogramStickers.isSticker(request.message.media.document);
+                String stickerHash=sticker ? com.negzero.monogram.xmpp.FileShare.contentHash(snapshot,job) : null;
+                String uploadScope=accountJid()+"\n"+store.jid(request.message.dialog_id)+"\n"+encrypted;
+                FileLink reused=sticker ? store.uploadedSticker(uploadScope,stickerHash,snapshot.length()) : null;
+                final FileLink link;
+                if(reused!=null && reused.encrypted()==encrypted && FileTransfer.available(reused,snapshot.length(),job)) link=reused;
+                else {
+                    link = FileTransfer.upload(expected.connection(), snapshot, modern ? java.util.UUID.randomUUID()+".bin" : uploadName,
                         modern ? "application/octet-stream" : request.mime, encrypted, job,
                         uploadProgress);
+                    if(sticker)store.uploadedSticker(uploadScope,stickerHash,link,snapshot.length());
+                }
                 if(BuildVars.LOGS_ENABLED && job.recoveryDiagnostic()!=null) FileLog.e(job.diagnostic(null));
                 com.negzero.monogram.xmpp.FileShare sharing = encrypted && !modern ? null : MonogramVoiceMessages.description(request.message,MonogramStickers.description(request.message, com.negzero.monogram.xmpp.FileShare.describe(link, snapshot, uploadName, request.mime, job)));
                 File cached = sharing == null ? store.attachmentFile(link.wireUrl) : store.attachmentFile(sharing);
@@ -3380,7 +3392,7 @@ public final class MonogramController {
                     FileTransfer.DownloadPolicy automaticPolicy=policy;
                     policy=(mime,size)->automaticJobs.get(id)==job ? automaticPolicy.limit(mime,size) : FileTransfer.MAX_BYTES;
                 }
-                boolean cached = store.hasCachedAttachment(address, path);
+                boolean cached = sharing == null ? store.hasCachedAttachment(address, path) : store.hasCachedAttachment(sharing, path);
                 if (cached && sharing != null) {
                     try { sharing.verify(path, job); }
                     catch (java.io.IOException invalidCache) { job.check(); cached = false; }
@@ -3897,7 +3909,7 @@ public final class MonogramController {
                             if(pending.owner!=accountEpoch) return;
                             try {
                                 if(id>0 && pending.caption!=null) store.linkLegacyCaption(pending.caption.parent,id,pending.caption.placeholder);
-                                if(id>0 && store.legacyCaptionParent(id)!=0) outbox.folded(pending.localId);
+                                if(id>0 && store.legacyCaptionParent(id)!=0) outbox.folded(pending.localId,id);
                                 if(id>0 && !store.hiddenMessage(id)) {
                                     TLRPC.Message sent=store.getMessage(id,self);
                                     outbox.completed(pending.localId,sent);

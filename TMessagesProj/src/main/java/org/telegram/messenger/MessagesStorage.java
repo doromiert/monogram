@@ -10950,8 +10950,13 @@ public class MessagesStorage extends BaseController {
                 cursor.dispose();
             }
             state.requery();
-            NativeByteBuffer data = new NativeByteBuffer(user.getObjectSize());
-            user.serializeToStream(data);
+            // Presence can replace status between sizing and writing; serialize once before allocating native storage.
+            org.telegram.tgnet.SerializedData snapshot = new org.telegram.tgnet.SerializedData();
+            byte[] encoded;
+            try { user.serializeToStream(snapshot); encoded = snapshot.toByteArray(); }
+            finally { snapshot.cleanup(); }
+            NativeByteBuffer data = new NativeByteBuffer(encoded.length);
+            data.writeBytes(encoded);
             state.bindLong(1, user.id);
             state.bindString(2, formatUserSearchName(user));
             if (user.status != null) {

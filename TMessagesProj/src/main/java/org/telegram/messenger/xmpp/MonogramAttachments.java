@@ -312,7 +312,13 @@ public final class MonogramAttachments {
         media.document.attributes.add(filename);
         if (mime.equals("image/gif")) media.document.attributes.add(new TLRPC.TL_documentAttributeAnimated());
         else if (mime.startsWith("video/")) {
-            media.document.attributes.add(new TLRPC.TL_documentAttributeVideo());
+            TLRPC.TL_documentAttributeVideo video = new TLRPC.TL_documentAttributeVideo();
+            // This is an authenticated presentation hint; the decoded file replaces placeholder dimensions.
+            if (name != null && name.toLowerCase(java.util.Locale.ROOT).startsWith("round_video_")
+                    && name.toLowerCase(java.util.Locale.ROOT).endsWith(".mp4")) {
+                video.round_message = true; video.w = video.h = 512;
+            }
+            media.document.attributes.add(video);
             markAnimatedMp4(media.document,name);
         }
         else if (mime.startsWith("audio/")) media.document.attributes.add(new TLRPC.TL_documentAttributeAudio());

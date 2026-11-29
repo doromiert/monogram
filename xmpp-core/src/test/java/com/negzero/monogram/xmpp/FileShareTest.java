@@ -176,4 +176,17 @@ class FileShareTest {
             for (java.io.File file : directory.toFile().listFiles()) file.delete(); directory.toFile().delete();
         }
     }
+    @Test void stickerCacheUsesAuthenticatedContentRatherThanDownloadUrl() throws Exception {
+        java.nio.file.Path file=Files.createTempFile("sticker-content-", ".webp");
+        try {
+            Files.write(file,new byte[]{1,2,3});
+            FileShare first=FileShare.describe(FileLink.parse("https://files.example.org/one.webp"),file.toFile(),"a.webp","image/webp").asSticker();
+            FileShare second=FileShare.describe(FileLink.parse("https://other.example.org/two.webp"),file.toFile(),"b.webp","image/webp").asSticker();
+            assertEquals(first.cacheKey(),second.cacheKey());assertEquals(first.contentHash(),FileShare.contentHash(file.toFile(),new FileTransfer.Job()));
+            Files.write(file,new byte[]{3,2,1});
+            assertThrows(java.io.IOException.class,()->first.verify(file.toFile(),new FileTransfer.Job()));
+            assertNotEquals(first.cacheKey(),FileShare.describe(second.link,file.toFile(),"b.webp","image/webp").asSticker().cacheKey());
+        } finally {Files.deleteIfExists(file);}
+    }
+
 }

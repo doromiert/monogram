@@ -55,4 +55,34 @@ public class MonogramAttachmentCacheTest {
             context.deleteDatabase(database); context.deleteDatabase(otherDatabase);
         }
     }
+    @Test public void repeatedStickerContentReusesAccountCacheAndUploadsStayConversationScoped() throws Exception {
+        Context context=RuntimeEnvironment.getApplication();String database="sticker-content-cache.db";context.deleteDatabase(database);
+        File source=File.createTempFile("sticker-content", ".webp",context.getCacheDir()),cached=null;
+        try(MonogramStore store=new MonogramStore(context,database)) {
+            Files.write(source.toPath(),new byte[]{1,2,3});
+            FileShare first=FileShare.describe(FileLink.parse("https://files.example.org/a.webp"),source,"a.webp","image/webp").asSticker();
+            FileShare second=FileShare.describe(FileLink.parse("https://files.example.org/b.webp"),source,"b.webp","image/webp").asSticker();
+            cached=store.attachmentFile(first);cached.getParentFile().mkdirs();Files.copy(source.toPath(),cached.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            assertEquals(cached,store.attachmentFile(second));assertTrue(store.hasCachedAttachment(second,cached));second.verify(cached,new FileTransfer.Job());
+            String hash=first.contentHash();store.uploadedSticker("alice/bob/encrypted",hash,first.link,3);
+            assertEquals(first.link.wireUrl,store.uploadedSticker("alice/bob/encrypted",hash,3).wireUrl);
+            assertNull(store.uploadedSticker("alice/carol/encrypted",hash,3));assertNull(store.uploadedSticker("alice/bob/plain",hash,3));assertNull(store.uploadedSticker("alice/bob/encrypted",hash,4));
+            Files.write(cached.toPath(),new byte[]{4,5,6});final File corrupt=cached;
+            assertThrows(java.io.IOException.class,()->second.verify(corrupt,new FileTransfer.Job()));
+        } finally {source.delete();if(cached!=null)cached.delete();context.deleteDatabase(database);}
+    }
+
+    @Test public void schema39UpgradeAddsUploadCacheWithoutDiscardingHistory() throws Exception {
+        Context context=RuntimeEnvironment.getApplication();String database="sticker-cache-upgrade.db";context.deleteDatabase(database);
+        long peer;
+        try(MonogramStore store=new MonogramStore(context,database)) {
+            peer=store.peer("bob@example.org");
+            store.getWritableDatabase().execSQL("DROP TABLE sticker_uploads");store.getWritableDatabase().setVersion(39);
+        }
+        try(MonogramStore store=new MonogramStore(context,database)) {
+            assertEquals(40,store.getReadableDatabase().getVersion());assertEquals("bob@example.org",store.jid(peer));
+            store.uploadedSticker("alice/bob/true","a".repeat(64),FileLink.parse("https://files.example.org/sticker"),3);
+            assertNotNull(store.uploadedSticker("alice/bob/true","a".repeat(64),3));
+        } finally {context.deleteDatabase(database);}
+    }
 }

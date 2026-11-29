@@ -22106,7 +22106,8 @@ public class ChatActivity extends BaseFragment implements
             if (obj == null && chatMode == MODE_DEFAULT && (Long) args[3] == dialog_id
                     && !org.telegram.messenger.xmpp.MonogramController.get(currentAccount).accountJid().isEmpty()) {
                 TLRPC.Message sent = (TLRPC.Message) args[2];
-                if (sent != null && messagesDict[0].get((Integer) args[1]) == null) {
+                if (sent != null && messagesDict[0].get((Integer) args[1]) == null
+                        && !org.telegram.messenger.xmpp.MonogramController.get(currentAccount).foldedSentMessage(sent.id)) {
                     ArrayList<MessageObject> restored = new ArrayList<>();
                     restored.add(new MessageObject(currentAccount, sent, true, true));
                     processNewMessages(restored, false);
@@ -26376,7 +26377,8 @@ public class ChatActivity extends BaseFragment implements
                     }
                 }
                 if (!old.isEditing()) {
-                    if (old.getFileName().equals(messageObject.getFileName())) {
+                    if (old.getFileName().equals(messageObject.getFileName())
+                            && !org.telegram.messenger.xmpp.MonogramAttachments.has(messageObject.messageOwner)) {
                         messageObject.messageOwner.attachPath = old.messageOwner.attachPath;
                         messageObject.attachPathExists = old.attachPathExists;
                         messageObject.mediaExists = old.mediaExists;

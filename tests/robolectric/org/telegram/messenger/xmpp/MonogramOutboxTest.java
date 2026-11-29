@@ -36,7 +36,10 @@ public class MonogramOutboxTest {
     @Test public void foldedCaptionDoesNotReturnFromAStaleOutboxSnapshotButFailuresRemainVisible() {
         MonogramOutbox outbox=new MonogramOutbox();
         TLRPC.Message file=message(9,7,100,0),caption=message(-1,7,101,1),failed=message(-2,7,102,2);
-        outbox.folded(caption.id);
+        outbox.folded(caption.id,10);
+        assertTrue(outbox.foldedMessage(10)); // Native sends publish a second acknowledgement after deleting this row.
+        assertFalse(outbox.foldedMessage(file.id));
+        assertFalse(outbox.foldedMessage(failed.id));
         ArrayList<TLRPC.Message> history=new ArrayList<>(Arrays.asList(file));
         outbox.merge(7,history,new ArrayList<>(Arrays.asList(caption,failed)));
         assertEquals(Arrays.asList(failed,file),history);

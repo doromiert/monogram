@@ -25,8 +25,9 @@ public final class MonogramHdr {
     private MonogramHdr() {}
     private static final class WindowState {
         final int original;
+        final float originalHeadroom;
         final Set<Object> owners=Collections.newSetFromMap(new WeakHashMap<>());
-        WindowState(int color){original=color;}
+        WindowState(WindowManager.LayoutParams params){original=params.getColorMode();originalHeadroom=Build.VERSION.SDK_INT>=35 ? params.getDesiredHdrHeadroom() : 0f;}
     }
     private static final WeakHashMap<View,WindowState> windows=new WeakHashMap<>();
     private static final WeakHashMap<Object,WeakReference<View>> roots=new WeakHashMap<>();
@@ -60,8 +61,9 @@ public final class MonogramHdr {
                 || !(root.getLayoutParams() instanceof WindowManager.LayoutParams)) return;
         WindowManager.LayoutParams params=(WindowManager.LayoutParams)root.getLayoutParams();
         WindowState state=windows.get(root);
-        if(state==null){state=new WindowState(params.getColorMode());windows.put(root,state);}
+        if(state==null){state=new WindowState(params);windows.put(root,state);}
         state.owners.add(owner);roots.put(owner,new WeakReference<>(root));
+        if(Build.VERSION.SDK_INT>=35)params.setDesiredHdrHeadroom(2f); // Mixed chat UI: constrain highlights without boosting SDR assets.
         color(root,params,ActivityInfo.COLOR_MODE_HDR);
     }
     public static void release(Object owner) {
@@ -73,11 +75,14 @@ public final class MonogramHdr {
         if(state.owners.isEmpty()){
             windows.remove(root);
             if(root.getLayoutParams() instanceof WindowManager.LayoutParams)
-                color(root,(WindowManager.LayoutParams)root.getLayoutParams(),state.original);
+                {
+                    WindowManager.LayoutParams params=(WindowManager.LayoutParams)root.getLayoutParams();
+                    if(Build.VERSION.SDK_INT>=35)params.setDesiredHdrHeadroom(state.originalHeadroom);
+                    color(root,params,state.original);
+                }
         }
     }
     private static void color(View root,WindowManager.LayoutParams params,int mode) {
-        if(params.getColorMode()==mode)return;
         params.setColorMode(mode);
         if(root.isAttachedToWindow()){
             try{((WindowManager)root.getContext().getSystemService(Context.WINDOW_SERVICE)).updateViewLayout(root,params);}

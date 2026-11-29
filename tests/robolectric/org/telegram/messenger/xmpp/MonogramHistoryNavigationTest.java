@@ -45,7 +45,7 @@ public class MonogramHistoryNavigationTest {
     }
     private Context context;private MonogramStore store;private long self,peer;
     @Before public void setup() {
-        context=RuntimeEnvironment.getApplication();context.deleteDatabase("history-navigation.db");
+        context=RuntimeEnvironment.getApplication();ApplicationLoader.applicationContext=context;BuildVars.LOGS_ENABLED=false;context.deleteDatabase("history-navigation.db");
         store=new MonogramStore(context,"history-navigation.db");self=store.peer("alice@example.org");peer=store.peer("bob@example.org");Storage.outboxLoads=0;
     }
     @After public void close() { store.close();context.deleteDatabase("history-navigation.db"); }
@@ -172,5 +172,14 @@ public class MonogramHistoryNavigationTest {
         controller.loadHistory(peer,0,1,0,(messages,end)->result.add(messages));
         assertEquals(Collections.singletonList("latest"),text(result.get(1).messages));assertEquals(1,Storage.outboxLoads);
         assertTrue(((Set<Long>)ReflectionHelpers.getField(controller,"calendarHistory")).isEmpty());
+    }
+    @Test public void cachedScrollRestorationNeverQueuesArchiveFetches() throws Exception {
+        int older=message("older",100),anchor=message("anchor",500),newer=message("newer",900);
+        MonogramController controller=controller();
+        ReflectionHelpers.setField(controller,"archiveWorker",new Inline(){@Override public void execute(Runnable task){throw new AssertionError("Cached chat restore waited for archive I/O");}});
+        java.util.concurrent.atomic.AtomicReference<TLRPC.messages_Messages> result=new java.util.concurrent.atomic.AtomicReference<>();
+        controller.loadHistory(peer,anchor,25,3,(messages,end)->result.set(messages));
+        assertNotNull(result.get());assertEquals(Arrays.asList("newer","anchor","older"),text(result.get().messages));
+        assertEquals(0,Storage.outboxLoads);
     }
 }

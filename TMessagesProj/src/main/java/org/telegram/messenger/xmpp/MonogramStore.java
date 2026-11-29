@@ -35,7 +35,7 @@ final class MonogramStore extends SQLiteOpenHelper {
     private final java.util.Map<Long,java.util.Map<Long,String>> mentionNamesCache=new java.util.HashMap<>();
     private final java.util.Map<Long, com.negzero.monogram.xmpp.XmppProfile> profileCache = new java.util.HashMap<>();
     MonogramStore(int account) { this(ApplicationLoader.applicationContext, "monogram-" + account + ".db");this.account=account; }
-    MonogramStore(Context context, String name) { super(context, name, null, 39); storeContext = context; database = new java.io.File(name).getName(); }
+    MonogramStore(Context context, String name) { super(context, name, null, 40); storeContext = context; database = new java.io.File(name).getName(); }
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE peers (id INTEGER PRIMARY KEY AUTOINCREMENT, jid TEXT NOT NULL UNIQUE)");
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, peer INTEGER NOT NULL, stanza TEXT NOT NULL, body TEXT NOT NULL, encrypted INTEGER NOT NULL, outgoing INTEGER NOT NULL, time INTEGER NOT NULL, UNIQUE(peer,stanza,outgoing))");
@@ -50,7 +50,7 @@ final class MonogramStore extends SQLiteOpenHelper {
         addLocalNames(db);
         addStickerHints(db);
         addLinkPreviews(db);
-        MonogramSavedTags.create(db);addForwardedMetadata(db);MonogramLegacyCaptions.create(db);addRosterContacts(db);addMixChannels(db);addMessageFailures(db);addReplyLookupIndex(db);addFastMessageLookups(db);
+        MonogramSavedTags.create(db);addForwardedMetadata(db);MonogramLegacyCaptions.create(db);addRosterContacts(db);addMixChannels(db);addMessageFailures(db);addReplyLookupIndex(db);addFastMessageLookups(db);addStickerUploads(db);
     }
     synchronized boolean linkLegacyCaption(int parent,int companion,boolean placeholder) {
         return MonogramLegacyCaptions.link(getWritableDatabase(),parent,companion,placeholder);
@@ -200,7 +200,7 @@ final class MonogramStore extends SQLiteOpenHelper {
     }
     private static int namespace(XmppMessage message) { return message.encryption.ordinal() >= 2 ? message.encryption.ordinal() : 0; }
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        if (newVersion != 39 || oldVersion < 1 || oldVersion > 38) throw new IllegalStateException("Unknown database migration");
+        if (newVersion != 40 || oldVersion < 1 || oldVersion > 39) throw new IllegalStateException("Unknown database migration");
         if (oldVersion == 1) addMessageMetadata(db);
         else if (oldVersion == 2) db.execSQL("UPDATE message_ids SET kind='legacy-stanza' WHERE kind='stanza'");
         if (oldVersion < 4) addAttachments(db);
@@ -238,6 +238,21 @@ final class MonogramStore extends SQLiteOpenHelper {
         if(oldVersion<37)addMessageFailures(db);
         if(oldVersion<38)addReplyLookupIndex(db);
         if(oldVersion<39)addFastMessageLookups(db);
+        if(oldVersion<40)addStickerUploads(db);
+    }
+    private static void addStickerUploads(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS sticker_uploads(scope TEXT NOT NULL,hash TEXT NOT NULL,url TEXT NOT NULL,size INTEGER NOT NULL,used INTEGER NOT NULL,PRIMARY KEY(scope,hash))");
+    }
+    synchronized com.negzero.monogram.xmpp.FileLink uploadedSticker(String scope,String hash,long size) {
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT url FROM sticker_uploads WHERE scope=? AND hash=? AND size=?",new String[]{scope,hash,Long.toString(size)})) {
+            if(c.moveToFirst()) try{return com.negzero.monogram.xmpp.FileLink.parse(c.getString(0));}catch(java.io.IOException invalid){}
+            return null;
+        }
+    }
+    synchronized void uploadedSticker(String scope,String hash,com.negzero.monogram.xmpp.FileLink link,long size) {
+        ContentValues value=new ContentValues();value.put("scope",scope);value.put("hash",hash);value.put("url",link.wireUrl);value.put("size",size);value.put("used",System.currentTimeMillis());
+        getWritableDatabase().insertWithOnConflict("sticker_uploads",null,value,SQLiteDatabase.CONFLICT_REPLACE);
+        getWritableDatabase().execSQL("DELETE FROM sticker_uploads WHERE rowid NOT IN (SELECT rowid FROM sticker_uploads ORDER BY used DESC LIMIT 256)");
     }
     private static void addFastMessageLookups(SQLiteDatabase db) {
         // A stored suffix supports indexed reply lookup even on API23's older SQLite.
@@ -1632,6 +1647,10 @@ final class MonogramStore extends SQLiteOpenHelper {
                 new String[]{url, file.getAbsolutePath()})) {
             return c.moveToFirst();
         }
+    }
+    synchronized boolean hasCachedAttachment(com.negzero.monogram.xmpp.FileShare sharing,java.io.File file) throws Exception {
+        return hasCachedAttachment(sharing.link.wireUrl,file) || sharing.sticker && sharing.contentHash()!=null
+                && file.equals(attachmentFile(sharing)) && file.isFile() && file.length()>0;
     }
     private com.negzero.monogram.xmpp.FileShare sharing(String url, String xml) throws Exception {
         if (xml == null) return null;

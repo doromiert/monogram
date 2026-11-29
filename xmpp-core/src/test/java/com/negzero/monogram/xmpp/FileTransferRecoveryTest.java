@@ -103,55 +103,168 @@ class FileTransferRecoveryTest extends FileTransferHeadersTest {
         };
         File source=new File(directory,"accepted-sticker.webp");Files.write(source.toPath(),new byte[]{1,2,3});Connection connection=new Connection(sequence);
         FileLink link=FileTransfer.upload(connection,source,"image/webp",true,new FileTransfer.Job(),null);
-        assertEquals(2,connection.slotRequests);assertEquals(2,headCalls[0]);assertTrue(link.downloadUrl.getQuery().contains("slot=1"));
+        assertEquals(2,connection.slotRequests);assertEquals(3,headCalls[0]);assertTrue(link.downloadUrl.getQuery().contains("slot=1"));
         assertEquals("HEAD",head.getRequestMethod());assertFalse(head.bodyOpened);
         assertArrayEquals(first.uploaded.toByteArray(),second.uploaded.toByteArray());
         assertArrayEquals(new byte[]{1,2,3},crypt(first.uploaded.toByteArray(),link,Cipher.DECRYPT_MODE));
     }
-    @Test void completedBodyGetsAFreshRetryAfterOneSecondWithoutWaitingForHead() throws Exception {
-        CountDownLatch responseReleased=new CountDownLatch(1);
-        Http stalled=new Http(){
-            @Override public int getResponseCode()throws IOException {
-                assertEquals(19,uploaded.size(),"deadline starts after every encrypted body byte is written");
-                try{assertTrue(responseReleased.await(4,TimeUnit.SECONDS));}catch(InterruptedException e){throw new InterruptedIOException();}
-                throw new SocketException();
-            }
-            @Override public void disconnect(){super.disconnect();responseReleased.countDown();}
-        };
-        Http fresh=new Http();fresh.status=201;
-        Sequence sequence=new Sequence(stalled,fresh){
+    @Test void confirmationAllowsColdHeadersAfterFastFirstProbe() throws Exception {
+        Http first=timeout(),second=timeout();int[] probes={0};
+        Sequence sequence=new Sequence(first,second){
             @Override URL downloadTransport()throws Exception{return new URL(null,url.toExternalForm(),new URLStreamHandler(){
-                @Override protected URLConnection openConnection(URL url){throw new AssertionError("HEAD must not delay the fresh retry");}
+                @Override protected URLConnection openConnection(URL url)throws IOException {
+                    probes[0]++;
+                    try {return new Http(){
+                        {length="19";}
+                        @Override public int getResponseCode()throws IOException {
+                            long end=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(1300);
+                            while(System.nanoTime()<end) {if(disconnected)throw new SocketException("header probe deadline");try{Thread.sleep(10);}catch(InterruptedException e){throw new IOException(e);}}
+                            return 200;
+                        }
+                    };}catch(Exception error){throw new IOException(error);}
+                }
             });}
         };
-        File source=new File(directory,"voice.ogg");Files.write(source.toPath(),new byte[]{1,2,3});Connection connection=new Connection(sequence);long start=System.nanoTime();
-        FileLink link=FileTransfer.upload(connection,source,"audio/ogg",true,new FileTransfer.Job(),null);
-        long millis=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);
-        assertTrue(millis>=800&&millis<2500,"fresh retry took "+millis+"ms");assertEquals(2,connection.slotRequests);
-        assertTrue(link.downloadUrl.getQuery().contains("slot=2"));assertArrayEquals(stalled.uploaded.toByteArray(),fresh.uploaded.toByteArray());
+        File source=new File(directory,"slow-confirmation.webp");Files.write(source.toPath(),new byte[]{1,2,3});Connection connection=new Connection(sequence);
+        FileLink link=FileTransfer.upload(connection,source,"image/webp",true,new FileTransfer.Job(),null);
+        assertNotNull(link);assertEquals(2,connection.slotRequests);assertEquals(2,probes[0]);
     }
-    @Test void closingAFullyFlushedBodyCannotHideTheAcknowledgementWait() throws Exception {
-        CountDownLatch responseReleased=new CountDownLatch(1);
-        Http stalled=new Http(){
-            @Override public OutputStream getOutputStream(){return new FilterOutputStream(uploaded){
-                @Override public void close()throws IOException{try{assertTrue(responseReleased.await(4,TimeUnit.SECONDS));}catch(InterruptedException e){throw new InterruptedIOException();}throw new SocketException();}
-            };}
-            @Override public void disconnect(){super.disconnect();responseReleased.countDown();}
-        };Http fresh=new Http();fresh.status=201;Connection connection=new Connection(new Sequence(stalled,fresh));
-        File source=new File(directory,"close.ogg");Files.write(source.toPath(),new byte[]{1,2,3});long start=System.nanoTime();
-        FileTransfer.upload(connection,source,"audio/ogg",true,new FileTransfer.Job(),null);
-        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start)<2500);assertEquals(2,connection.slotRequests);
-        assertArrayEquals(stalled.uploaded.toByteArray(),fresh.uploaded.toByteArray());
-    }
-    @Test void finalAcknowledgementWaitDoesNotFallBackToThirtySeconds() throws Exception {
-        CountDownLatch responseReleased=new CountDownLatch(1);
-        Http last=new Http(){
-            @Override public int getResponseCode()throws IOException{try{assertTrue(responseReleased.await(7,TimeUnit.SECONDS));}catch(InterruptedException e){throw new InterruptedIOException();}throw new SocketException();}
-            @Override public void disconnect(){super.disconnect();responseReleased.countDown();}
+    @Test void lostResponsesCanConfirmExactCiphertextWithoutHeadSupport() throws Exception {
+        Http first=timeout(),second=timeout();int[] gets={0};
+        Sequence sequence=new Sequence(first,second) {
+            @Override URL downloadTransport()throws Exception{return new URL(null,url.toExternalForm(),new URLStreamHandler(){
+                @Override protected URLConnection openConnection(URL url)throws IOException {
+                    try{return new Http(){
+                        @Override public int getResponseCode(){return "HEAD".equals(getRequestMethod()) ? 405 : 200;}
+                        @Override public String getHeaderField(String name){return null;}
+                        @Override public InputStream getInputStream(){gets[0]++;return new ByteArrayInputStream(first.uploaded.toByteArray());}
+                    };}catch(Exception e){throw new IOException(e);}
+                }
+            });}
         };
-        File source=new File(directory,"no-ack.ogg");Files.write(source.toPath(),new byte[]{1,2,3});Connection connection=new Connection(new Sequence(timeout(),last));long start=System.nanoTime();
-        assertThrows(SocketException.class,()->FileTransfer.upload(connection,source,"audio/ogg",true,new FileTransfer.Job(),null));
-        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start)<6500);assertEquals(2,connection.slotRequests);
+        File source=new File(directory,"video.mp4");Files.write(source.toPath(),new byte[]{1,2,3});
+        FileTransfer.Job job=new FileTransfer.Job();job.context(0,-42,XmppMessage.Encryption.LEGACY_OMEMO,false);
+        FileLink link=FileTransfer.upload(new Connection(sequence),source,"video/mp4",true,job,null);
+        assertEquals(1,gets[0]);assertTrue(link.encrypted());
+        assertTrue(job.diagnostic(null).contains("GET status=200 bytes=19 matched=true"));
+        assertTrue(job.diagnostic(null).contains("message=-42 mode=LEGACY_OMEMO"));
+    }
+    @Test void readbackRecoveryRejectsSameLengthWrongCiphertext() throws Exception {
+        Http first=timeout(),second=timeout();
+        Sequence sequence=new Sequence(first,second) {
+            @Override URL downloadTransport()throws Exception{return new URL(null,url.toExternalForm(),new URLStreamHandler(){
+                @Override protected URLConnection openConnection(URL url)throws IOException {
+                    try{return new Http(){
+                        @Override public int getResponseCode(){return "HEAD".equals(getRequestMethod()) ? 405 : 200;}
+                        @Override public String getHeaderField(String name){return null;}
+                        @Override public InputStream getInputStream(){byte[] bytes=first.uploaded.toByteArray();bytes[0]^=1;return new ByteArrayInputStream(bytes);}
+                    };}catch(Exception e){throw new IOException(e);}
+                }
+            });}
+        };
+        File source=new File(directory,"video.mp4");Files.write(source.toPath(),new byte[]{1,2,3});FileTransfer.Job job=new FileTransfer.Job();
+        assertThrows(SocketTimeoutException.class,()->FileTransfer.upload(new Connection(sequence),source,"video/mp4",true,job,null));
+        assertTrue(job.diagnostic(null).contains("matched=false"));
+    }
+    @Test void pendingUploadStaysOpenPastOldDeadlinesWhileServerCommits() throws Exception {
+        Http pending=new Http(){
+            @Override public int getResponseCode()throws IOException {
+                try{Thread.sleep(6200);}catch(InterruptedException e){throw new InterruptedIOException();}
+                assertFalse(disconnected,"Do not abort a server still committing its upload");return 201;
+            }
+        };
+        Sequence sequence=new Sequence(pending){
+            @Override URL downloadTransport()throws Exception {
+                Http unavailable=new Http();unavailable.status=410;return unavailable.transport();
+            }
+        };
+        File source=new File(directory,"motion.jpg");Files.write(source.toPath(),new byte[12825015]);Connection connection=new Connection(sequence);
+        FileLink link=FileTransfer.upload(connection,source,"image/jpeg",true,new FileTransfer.Job(),null);
+        assertTrue(link.encrypted());assertEquals(1,connection.slotRequests);assertEquals(1,sequence.opened);
+    }
+    @Test void closingAFullyFlushedBodyCanFinishWithoutAbortingThePut() throws Exception {
+        Http pending=new Http(){
+            @Override public OutputStream getOutputStream(){return new FilterOutputStream(uploaded){
+                @Override public void close()throws IOException {
+                    try{Thread.sleep(6200);}catch(InterruptedException e){throw new InterruptedIOException();}
+                    assertFalse(disconnected,"Stream close can still wait for server acceptance");
+                }
+            };}
+        };pending.status=201;
+        File source=new File(directory,"close.ogg");Files.write(source.toPath(),new byte[]{1,2,3});Connection connection=new Connection(new Sequence(pending));
+        FileTransfer.upload(connection,source,"audio/ogg",true,new FileTransfer.Job(),null);
+        assertEquals(1,connection.slotRequests);
+    }
+    @Test void missingAcknowledgementConfirmsStoredBytesWithoutAbortingOrReplayingPut() throws Exception {
+        CountDownLatch released=new CountDownLatch(1);int[] probes={0};
+        Http pending=new Http(){
+            @Override public int getResponseCode()throws IOException {
+                try{assertTrue(released.await(5,TimeUnit.SECONDS));}catch(InterruptedException e){throw new InterruptedIOException();}
+                throw new SocketException();
+            }
+            @Override public void disconnect(){super.disconnect();released.countDown();}
+        };
+        Sequence sequence=new Sequence(pending){
+            @Override URL downloadTransport()throws Exception{return new URL(null,url.toExternalForm(),new URLStreamHandler(){
+                @Override protected URLConnection openConnection(URL url)throws IOException {
+                    assertFalse(pending.disconnected,"Readback must run with the original PUT alive");probes[0]++;
+                    try{return new Http(){
+                        @Override public int getResponseCode(){return "HEAD".equals(getRequestMethod())?405:200;}
+                        @Override public InputStream getInputStream(){return new ByteArrayInputStream(pending.uploaded.toByteArray());}
+                    };}catch(Exception e){throw new IOException(e);}
+                }
+            });}
+        };
+        File source=new File(directory,"no-ack.ogg");Files.write(source.toPath(),new byte[]{1,2,3});Connection connection=new Connection(sequence);long start=System.nanoTime();
+        FileTransfer.Job job=new FileTransfer.Job();FileLink link=FileTransfer.upload(connection,source,"audio/ogg",true,job,null);
+        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start)<2500);assertEquals(1,connection.slotRequests);
+        assertEquals(2,probes[0]);assertTrue(job.diagnostic(null).contains("matched=true"));
+        assertArrayEquals(new byte[]{1,2,3},crypt(pending.uploaded.toByteArray(),link,Cipher.DECRYPT_MODE));
+    }
+    @Test void delayedCommitDoesNotBackOffConfirmationWhileAcknowledgementIsMissing() throws Exception {
+        long started=System.nanoTime();CountDownLatch released=new CountDownLatch(1);
+        Http pending=new Http(){
+            @Override public int getResponseCode()throws IOException {
+                try {released.await(10,TimeUnit.SECONDS);}catch(InterruptedException stop){throw new InterruptedIOException();}
+                throw new SocketException();
+            }
+            @Override public void disconnect(){super.disconnect();released.countDown();}
+        };
+        Sequence sequence=new Sequence(pending){
+            @Override URL downloadTransport()throws Exception{return new URL(null,url.toExternalForm(),new URLStreamHandler(){
+                @Override protected URLConnection openConnection(URL url)throws IOException {
+                    assertFalse(pending.disconnected,"PUT must remain alive until the stored object is confirmed");
+                    try{return new Http(){
+                        @Override public int getResponseCode(){return TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started)>=3300?200:404;}
+                        @Override public String getHeaderField(String key){return "Content-Length".equalsIgnoreCase(key)?Integer.toString(pending.uploaded.size()):null;}
+                    };}catch(Exception error){throw new IOException(error);}
+                }
+            });}
+        };
+        File source=new File(directory,"delayed-commit.ogg");Files.write(source.toPath(),new byte[]{1,2,3});
+        Connection connection=new Connection(sequence);FileTransfer.Job job=new FileTransfer.Job();
+        FileLink result=FileTransfer.upload(connection,source,"audio/ogg",true,job,null);
+        long elapsed=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started);
+        System.out.println("Stored upload completion with missing ACK: "+elapsed+"ms");
+        assertTrue(elapsed<5000,"Confirmed upload waited through an unnecessary backoff: "+elapsed);
+        assertEquals(1,connection.slotRequests);assertArrayEquals(new byte[]{1,2,3},crypt(pending.uploaded.toByteArray(),result,Cipher.DECRYPT_MODE));
+    }
+    @Test void cancellationClosesPendingPutAndReadbackWithoutPublishingOrRetrying() throws Exception {
+        FileTransfer.Job job=new FileTransfer.Job();CountDownLatch released=new CountDownLatch(1);Http[] probe={null};
+        Http pending=new Http(){
+            @Override public int getResponseCode()throws IOException {
+                try{assertTrue(released.await(5,TimeUnit.SECONDS));}catch(InterruptedException e){throw new InterruptedIOException();}throw new SocketException();
+            }
+            @Override public void disconnect(){super.disconnect();released.countDown();}
+        };
+        Sequence sequence=new Sequence(pending){
+            @Override URL downloadTransport()throws Exception {
+                probe[0]=new Http(){@Override public int getResponseCode(){job.cancel();return 200;}};probe[0].length="19";return probe[0].transport();
+            }
+        };
+        File source=new File(directory,"cancel.ogg");Files.write(source.toPath(),new byte[]{1,2,3});Connection connection=new Connection(sequence);
+        assertThrows(InterruptedIOException.class,()->FileTransfer.upload(connection,source,"audio/ogg",true,job,null));
+        assertTrue(pending.disconnected);assertTrue(probe[0].disconnected);assertEquals(1,connection.slotRequests);
     }
     @Test void idleDownloadBodyDisconnectsAndRetriesWithoutUserAction() throws Exception {
         CountDownLatch released=new CountDownLatch(1);
@@ -245,5 +358,17 @@ class FileTransferRecoveryTest extends FileTransferHeadersTest {
             };}
         };slow.status=201;
         FileTransfer.upload(new Connection(new Sequence(slow)),source,"image/jpeg",false,new FileTransfer.Job(),null);
+    }
+    @Test void existingUploadsRequireCorrectHeadLengthAndNeverDownloadBytesForTheProbe() throws Exception {
+        Http found=new Http();found.length="19";
+        FileLink secret=transport(FileLink.parse("aesgcm://uploads.example.org/file#"+"a".repeat(88)),found);
+        assertTrue(FileTransfer.available(secret,3,new FileTransfer.Job()));assertFalse(found.bodyOpened);
+        assertEquals("HEAD",found.getRequestMethod());assertEquals(0,found.uploaded.size());
+        Http missing=new Http();missing.status=404;
+        assertFalse(FileTransfer.available(transport(FileLink.parse("https://uploads.example.org/file"),missing),3,new FileTransfer.Job()));
+        Http wrong=new Http();wrong.length="3";
+        assertFalse(FileTransfer.available(transport(FileLink.parse("aesgcm://uploads.example.org/file#"+"a".repeat(88)),wrong),3,new FileTransfer.Job()));
+        FileTransfer.Job cancelled=new FileTransfer.Job();cancelled.cancel();
+        assertThrows(InterruptedIOException.class,()->FileTransfer.available(secret,3,cancelled));
     }
 }

@@ -192,6 +192,18 @@ public final class FileTransfer {
         }
         return link;
     }
+    /** Bounded existence check for a previously uploaded immutable file; the receiver still authenticates its bytes. */
+    public static boolean available(FileLink link,long plainSize,Job job) throws Exception {
+        job.check();if(plainSize<0 || plainSize>MAX_BYTES)return false;
+        HttpURLConnection http=open(link.downloadUrl,job);
+        try(HeaderDeadline deadline=new HeaderDeadline(http,2)) {
+            http.setRequestMethod("HEAD");http.setUseCaches(false);
+            http.setRequestProperty("Accept-Encoding","identity");
+            http.setRequestProperty("Connection","close");
+            return http.getResponseCode()==200 && contentLength(http)==plainSize+(link.encrypted()?16:0);
+        } catch(IOException unavailable) {job.check();return false;}
+        finally {http.disconnect();job.connection=null;}
+    }
     private static boolean uploadPresent(URL url,long size,byte[] expectedDigest,Job job)throws Exception {
         String failedStage=job.stage;long failedStageStarted=job.stageStarted;
         try {

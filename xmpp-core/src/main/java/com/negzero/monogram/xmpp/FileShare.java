@@ -221,7 +221,14 @@ public final class FileShare {
         return element.getText() == null || element.getText().trim().isEmpty();
     }
     /** A reused URL cannot substitute bytes with different expected integrity metadata. */
+    /** Strong plaintext digest stays inside the authenticated sharing payload and account-private cache. */
+    public String contentHash() {
+        byte[] digest=hashes.get("sha-256");if(digest==null)return null;
+        StringBuilder hex=new StringBuilder(64);for(byte b:digest)hex.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
+        return hex.toString();
+    }
     public String cacheKey() {
+        if(sticker && size>=0 && contentHash()!=null)return "sticker-sha256\n"+size+"\n"+contentHash();
         if (size < 0 && hashes.isEmpty()) return link.wireUrl;
         StringBuilder key = new StringBuilder("file-share\n").append(link.wireUrl).append('\n').append(size);
         for (Map.Entry<String, byte[]> hash : new java.util.TreeMap<>(hashes).entrySet()) {
@@ -234,6 +241,18 @@ public final class FileShare {
         return describe(link, file, name, mime, new FileTransfer.Job());
     }
     public static FileShare describe(FileLink link, File file, String name, String mime, FileTransfer.Job job) throws Exception {
+        byte[] hash = digest(file,job);
+        StandardExtensionElement metadata = StandardExtensionElement.builder("file", METADATA)
+                .addElement("name", name).addElement("media-type", mime).addElement("size", Long.toString(file.length()))
+                .addElement(StandardExtensionElement.builder("hash", HASHES).addAttribute("algo", "sha-256").setText(java.util.Base64.getEncoder().encodeToString(hash)).build()).build();
+        return new FileShare(StandardExtensionElement.builder("file-sharing", NAMESPACE).addAttribute("disposition", "inline").addElement(metadata)
+                .addElement(StandardExtensionElement.builder("sources", NAMESPACE).addElement(StandardExtensionElement.builder("url-data", URL_DATA).addAttribute("target", link.wireUrl).build()).build()).build());
+    }
+    public static String contentHash(File file,FileTransfer.Job job) throws Exception {
+        StringBuilder hex=new StringBuilder(64);for(byte b:digest(file,job))hex.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
+        return hex.toString();
+    }
+    private static byte[] digest(File file,FileTransfer.Job job) throws Exception {
         job.check();
         SHA256Digest digest = new SHA256Digest();
         try (FileInputStream in = new FileInputStream(file)) {
@@ -241,11 +260,7 @@ public final class FileShare {
             while ((read = in.read(buffer)) != -1) { job.check(); digest.update(buffer, 0, read); }
         }
         byte[] hash = new byte[32]; digest.doFinal(hash, 0);
-        StandardExtensionElement metadata = StandardExtensionElement.builder("file", METADATA)
-                .addElement("name", name).addElement("media-type", mime).addElement("size", Long.toString(file.length()))
-                .addElement(StandardExtensionElement.builder("hash", HASHES).addAttribute("algo", "sha-256").setText(java.util.Base64.getEncoder().encodeToString(hash)).build()).build();
-        return new FileShare(StandardExtensionElement.builder("file-sharing", NAMESPACE).addAttribute("disposition", "inline").addElement(metadata)
-                .addElement(StandardExtensionElement.builder("sources", NAMESPACE).addElement(StandardExtensionElement.builder("url-data", URL_DATA).addAttribute("target", link.wireUrl).build()).build()).build());
+        return hash;
     }
     /** Verify downloaded plaintext before committing it, or before reusing a cached attachment. */
     public void verify(File file, FileTransfer.Job job) throws Exception {
