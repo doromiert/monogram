@@ -247,4 +247,4 @@ evict these messages. The cache is bounded and process-local; cold process start
 eviction, new content, and explicit date searches still use the normal loader.
 Tests cover retained media/reply state, account isolation, window boundaries,
 updates/deletions, and delivery while the history executor rejects all work.
-Physical-phone latency after this change remains a user acceptance check.
+The user confirmed that the same background-change/reopen flow now opens immediately on Android37. This is a qualitative acceptance result, not an instrumented paint-latency measurement.
