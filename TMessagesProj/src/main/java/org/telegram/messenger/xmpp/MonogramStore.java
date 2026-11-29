@@ -521,6 +521,17 @@ final class MonogramStore extends SQLiteOpenHelper {
     synchronized long knownOccupant(String address) {
         try(Cursor c=getReadableDatabase().rawQuery("SELECT user FROM room_participants WHERE occupant=? AND active=1",new String[]{address})) { return c.moveToFirst() ? c.getLong(0) : 0; }
     }
+    synchronized ArrayList<com.negzero.monogram.xmpp.XmppRooms.Occupant> kickTargets(long dialog,long user,long self,com.negzero.monogram.xmpp.XmppRooms.State state) {
+        if(user==self) throw new IllegalArgumentException("Select another participant.");
+        if(!state.joined || !state.room.toString().equals(room(dialog).jid))
+            throw new IllegalStateException("Join the room before removing participants.");
+        String identity=jid(user);
+        ArrayList<com.negzero.monogram.xmpp.XmppRooms.Occupant> selected=new ArrayList<>();
+        for(com.negzero.monogram.xmpp.XmppRooms.Occupant occupant:state.occupants)
+            if(knownOccupant(occupant.address)==user && identity.equals(occupant.realJid==null ? occupant.address : occupant.realJid)) selected.add(occupant);
+        if(selected.isEmpty()) throw new IllegalStateException("This participant is no longer in the room. Refresh the list.");
+        return selected;
+    }
     synchronized int newerMessages(long peer,int anchor) {
         try(Cursor c=getReadableDatabase().rawQuery("SELECT count(*) FROM messages m JOIN messages a ON a.id=? WHERE m.peer=? AND m.deleted=0"+pendingClause("m")+" AND (m.time_ms>a.time_ms OR (m.time_ms=a.time_ms AND m.archive_order>a.archive_order) OR (m.time_ms=a.time_ms AND m.archive_order=a.archive_order AND m.id>a.id)) AND NOT EXISTS(SELECT 1 FROM corrections x WHERE x.message=m.id AND x.resolved!=0) AND NOT EXISTS(SELECT 1 FROM reaction_sources s WHERE s.message=m.id)",new String[]{Integer.toString(anchor),Long.toString(peer)})) { c.moveToFirst(); return c.getInt(0); }
     }

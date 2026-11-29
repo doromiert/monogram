@@ -4037,6 +4037,7 @@ public final class MonogramController {
     }
     private static boolean roomMutation(TLObject request) {
         return request instanceof TLRPC.TL_messages_createChat || request instanceof TLRPC.TL_messages_addChatUser
+                || request instanceof TLRPC.TL_messages_deleteChatUser
                 || request instanceof TLRPC.TL_messages_editChatTitle || request instanceof TLRPC.TL_messages_editChatAbout
                 || request instanceof TLRPC.TL_messages_editChatPhoto;
     }
@@ -4622,7 +4623,18 @@ public final class MonogramController {
         }
         if (request instanceof TLRPC.TL_messages_deleteChatUser) {
             TLRPC.TL_messages_deleteChatUser leave=(TLRPC.TL_messages_deleteChatUser)request;
-            if (!(leave.user_id instanceof TLRPC.TL_inputUserSelf) && leave.user_id.user_id!=self) throw new UnsupportedOperationException();
+            if (!(leave.user_id instanceof TLRPC.TL_inputUserSelf) && leave.user_id.user_id!=self) {
+                XmppSession expected=session();long epoch=sessionEpoch;long dialog=-leave.chat_id;
+                String jid=store.jid(dialog);
+                com.negzero.monogram.xmpp.XmppRooms.State state=expected.rooms.state(jid);
+                ArrayList<com.negzero.monogram.xmpp.XmppRooms.Occupant> selected=store.kickTargets(dialog,leave.user_id.user_id,self,state);
+                for(com.negzero.monogram.xmpp.XmppRooms.Occupant occupant:selected) {
+                    requireRoomSession(expected,epoch);
+                    expected.rooms.memberAction(jid,occupant,com.negzero.monogram.xmpp.XmppRooms.MemberAction.KICK);
+                }
+                nativeRoomState(expected,epoch,expected.rooms.state(jid),false);
+                return roomUpdates(dialog);
+            }
             session().rooms.leave(store.jid(-leave.chat_id)); store.leaveRoom(-leave.chat_id); dirtyRoomBookmark(-leave.chat_id); publishRoom(-leave.chat_id);
             Updates result=new Updates(); result.date=now(); result.chats.add(store.roomChat(-leave.chat_id,self)); return result;
         }

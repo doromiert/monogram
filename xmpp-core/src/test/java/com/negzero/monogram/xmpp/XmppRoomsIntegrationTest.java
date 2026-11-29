@@ -14,6 +14,32 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @EnabledIfEnvironmentVariable(named="MONOGRAM_IT",matches="1")
 class XmppRoomsIntegrationTest {
+    @Test void kickingWaitsForServerAndPreservesMembershipOnDenial() throws Exception {
+        XmppSession.initializeOmemo(new File(root,"keys"),LegacyOmemoTestDatabase.shared());
+        try(XmppSession alice=session("alice",4701,new LinkedBlockingQueue<>());XmppSession bob=session("bob",4702,new LinkedBlockingQueue<>())) {
+            alice.connect();bob.connect();String room=alice.rooms.createPrivate("Alice","Kick regression").room.toString();
+            alice.rooms.invite(room,"roombob@localhost","Local test");bob.rooms.join(room,"Bob",null);
+            eventually(()->alice.rooms.state(room).occupants.size()==2 && bob.rooms.state(room).occupants.size()==2);
+            XmppRooms.Occupant owner=bob.rooms.state(room).occupants.stream().filter(p->p.nickname.equals("Alice")).findFirst().get();
+            assertThrows(org.jivesoftware.smack.XMPPException.XMPPErrorException.class,()->bob.rooms.memberAction(room,owner,XmppRooms.MemberAction.KICK));
+            assertTrue(alice.rooms.state(room).joined);assertEquals(2,bob.rooms.state(room).occupants.size());
+            BlockingQueue<org.jivesoftware.smackx.muc.packet.MUCAdmin> requests=new LinkedBlockingQueue<>();
+            alice.connection().addStanzaInterceptor(stanza->requests.add((org.jivesoftware.smackx.muc.packet.MUCAdmin)stanza),
+                    stanza->stanza instanceof org.jivesoftware.smackx.muc.packet.MUCAdmin && ((org.jivesoftware.smack.packet.IQ)stanza).getType()==org.jivesoftware.smack.packet.IQ.Type.set);
+            XmppRooms.Occupant selected=alice.rooms.state(room).occupants.stream().filter(p->p.nickname.equals("Bob")).findFirst().get();
+            assertThrows(IllegalArgumentException.class,()->alice.rooms.memberAction("foreign@conference.localhost",selected,XmppRooms.MemberAction.KICK));
+            assertTrue(requests.isEmpty());
+            alice.rooms.memberAction(room,selected,XmppRooms.MemberAction.KICK);
+            org.jivesoftware.smackx.muc.packet.MUCAdmin iq=requests.poll(5,TimeUnit.SECONDS);assertNotNull(iq);
+            assertEquals(room,iq.getTo().toString());assertEquals(1,iq.getItems().size());
+            org.jivesoftware.smackx.muc.packet.MUCItem item=iq.getItems().get(0);
+            assertEquals("Bob",item.getNick().toString());assertEquals(MUCRole.none,item.getRole());assertNull(item.getAffiliation());assertNull(item.getJid());
+            eventually(()->!bob.rooms.state(room).joined && alice.rooms.state(room).occupants.size()==1);
+            assertEquals("member",alice.rooms.affiliations(room).get("roombob@localhost")); // Kick is not a ban or membership revocation.
+            assertThrows(IllegalStateException.class,()->alice.rooms.memberAction(room,selected,XmppRooms.MemberAction.KICK));
+        }
+    }
+
     @Test void structuredRoomPollsKeepOptionsWithoutBodiesAndSendMatchingClosure()throws Exception {
         XmppSession.initializeOmemo(new File(root,"keys"),LegacyOmemoTestDatabase.shared());
         BlockingQueue<XmppRoomMessage> a=new LinkedBlockingQueue<>(),b=new LinkedBlockingQueue<>();

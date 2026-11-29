@@ -12,11 +12,30 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.xmpp.MonogramController;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.AlertDialog;
+import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.Cells.EditTextCell;
 import org.telegram.ui.Components.*;
 
 /** Current room occupants and server-authorized XEP-0045 actions. */
 public final class MonogramRoomMembersActivity extends MonogramSettingsActivity implements NotificationCenter.NotificationCenterDelegate {
+    /** Native participant lists must wait for the XMPP acknowledgement before removing a row. */
+    public static void removeParticipant(BaseFragment fragment,long room,TLRPC.User user,Runnable acknowledged) {
+        if(user==null || fragment.getParentActivity()==null) return;
+        int account=fragment.getCurrentAccount();
+        AlertDialog progress=new AlertDialog(fragment.getParentActivity(),AlertDialog.ALERT_TYPE_SPINNER);
+        progress.showDelayed(150);
+        TLRPC.TL_messages_deleteChatUser request=new TLRPC.TL_messages_deleteChatUser();
+        request.chat_id=-room;request.user_id=MessagesController.getInstance(account).getInputUser(user);
+        org.telegram.tgnet.ConnectionsManager.getInstance(account).sendRequest(request,(response,error) ->
+                org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> {
+                    progress.dismiss();
+                    if(fragment.isFinished || fragment.getParentActivity()==null) return;
+                    if(error!=null) {
+                        String reason=error.text==null ? "The room server did not accept the request." : error.text.replaceFirst("^MONOGRAM_XMPP_ROOM: ","");
+                        BulletinFactory.of(fragment).createErrorBulletin(reason).show();
+                    } else acknowledged.run();
+                }));
+    }
     private final long room;
     private XmppRooms.State state;
     private boolean busy, destroyed;

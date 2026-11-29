@@ -57,3 +57,21 @@ original by its author. Existing pending room retractions can reconcile on refre
 
 References: https://xmpp.org/extensions/xep-0461.html#businessrules-id and
 https://xmpp.org/extensions/xep-0424.html#businessrules
+
+### MUC participant removal (0.2.246)
+
+The standard Android profile/member lists previously removed a row immediately,
+while the XMPP bridge rejected deleting any chat user other than oneself. Route
+native deleteChatUser requests for other occupants through the existing Smack
+XEP-0045 kick operation instead. Resolve the projected native user ID against
+current room occupants and account identities; include all current sessions of
+that user, reject stale/foreign/self selections, and keep kick separate from
+membership revocation or banning. Execute it on the room worker, fence account
+and connection changes, and refresh room state after server acknowledgement.
+
+Standard list/profile removal now shows pending feedback and updates its local
+row or success bulletin only after acknowledgement. A rejection leaves the row
+intact and exposes the room-server error. The separate XMPP room settings page
+already used the kick backend. Desktop now offers the same server-authorized
+kick from room participant profiles, with native confirmation and error feedback.
+No live human-room membership is changed by automated verification.

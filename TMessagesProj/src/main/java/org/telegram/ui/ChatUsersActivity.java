@@ -1755,6 +1755,12 @@ public class ChatUsersActivity extends BaseFragment implements NotificationCente
     }
 
     private void removeParticipant(long userId) {
+        if(org.telegram.messenger.xmpp.MonogramController.get(currentAccount).isRoom(-chatId)) {
+            MonogramRoomMembersActivity.removeParticipant(this,-chatId,getMessagesController().getUser(userId),() -> {
+                if(delegate!=null) delegate.didKickParticipant(userId);
+                finishFragment();
+            });return;
+        }
         if (!ChatObject.isChannel(currentChat)) {
             return;
         }
@@ -1929,6 +1935,13 @@ public class ChatUsersActivity extends BaseFragment implements NotificationCente
                     }
                 })
                 .addIf(ChatObject.canBlockUsers(currentChat) && canEditAdmin, R.drawable.msg_remove, isChannel ? getString("ChannelRemoveUser", R.string.ChannelRemoveUser) : getString("KickFromGroup", R.string.KickFromGroup), true, () -> {
+                    if(org.telegram.messenger.xmpp.MonogramController.get(currentAccount).isRoom(-chatId)) {
+                        MonogramRoomMembersActivity.removeParticipant(this,-chatId,user,() -> {
+                            removeParticipants(peerId);
+                            if(currentChat!=null && BulletinFactory.canShowBulletin(this))
+                                BulletinFactory.createRemoveFromChatBulletin(this,user,currentChat.title).show();
+                        });return;
+                    }
                     getMessagesController().deleteParticipantFromChat(chatId, user);
                     removeParticipants(peerId);
                     if (currentChat != null && user != null && BulletinFactory.canShowBulletin(this)) {

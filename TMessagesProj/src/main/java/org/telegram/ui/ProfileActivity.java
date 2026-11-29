@@ -9940,6 +9940,13 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     private void kickUser(long uid, TLRPC.ChatParticipant participant) {
         if (uid != 0) {
             TLRPC.User user = getMessagesController().getUser(uid);
+            if(org.telegram.messenger.xmpp.MonogramController.get(currentAccount).isRoom(-chatId)) {
+                MonogramRoomMembersActivity.removeParticipant(this,-chatId,user,() -> {
+                    if(currentChat!=null && BulletinFactory.canShowBulletin(this))
+                        BulletinFactory.createRemoveFromChatBulletin(this,user,currentChat.title).show();
+                    if(chatInfo!=null && chatInfo.participants!=null && chatInfo.participants.participants.remove(participant)) updateListAnimated(true);
+                });return;
+            }
             getMessagesController().deleteParticipantFromChat(chatId, user);
             if (currentChat != null && user != null && BulletinFactory.canShowBulletin(this)) {
                 BulletinFactory.createRemoveFromChatBulletin(this, user, currentChat.title).show();
