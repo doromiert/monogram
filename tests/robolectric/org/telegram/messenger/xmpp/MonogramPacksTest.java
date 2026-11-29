@@ -82,6 +82,17 @@ public class MonogramPacksTest {
         remoteIndices=new int[]{0,1,2,3,4,5,6,7};remoteEmojis=false;fileRequests.set(0);parallelReady=new java.util.concurrent.CountDownLatch(0);
     }
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test public void packScopeKeepsLegacyBytesAndTracksAccountChanges() throws Exception {
+        java.lang.reflect.Method scope=MonogramPacks.class.getDeclaredMethod("scope",int.class);scope.setAccessible(true);
+        for(String address:new String[]{"alice@example.org","bob@example.org",""}) {
+            jid=address;String expected="0-";
+            for(byte value:java.security.MessageDigest.getInstance("SHA-256").digest(address.getBytes(java.nio.charset.StandardCharsets.UTF_8)))expected+=String.format(java.util.Locale.ROOT,"%02x",value&255);
+            assertEquals(expected,scope.invoke(null,0));
+            assertSame("Repeated frame reads must reuse the scope string",scope.invoke(null,0),scope.invoke(null,0));
+        }
+        jid="alice@example.org";assertNotEquals(scope.invoke(null,0),scope.invoke(null,1));
+    }
+
     @Test public void gifStickerRetainsBothFramesAndArchiveRoundTrips() throws Exception {
         jid="gif-sticker@example.org";
         byte[] gif=java.util.Base64.getDecoder().decode("R0lGODlhAgACAPAAAP8AAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAgACAAACAoRRACH5BAAPAAAALAAAAAACAAIAgAAA/wAAAAIChFEAOw==");

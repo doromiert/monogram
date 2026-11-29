@@ -529,8 +529,12 @@ final class MonogramStore extends SQLiteOpenHelper {
         ArrayList<com.negzero.monogram.xmpp.XmppRooms.Occupant> selected=new ArrayList<>();
         for(com.negzero.monogram.xmpp.XmppRooms.Occupant occupant:state.occupants)
             if(knownOccupant(occupant.address)==user && identity.equals(occupant.realJid==null ? occupant.address : occupant.realJid)) selected.add(occupant);
-        if(selected.isEmpty()) throw new IllegalStateException("This participant is no longer in the room. Refresh the list.");
+        if(selected.isEmpty()) throw new IllegalStateException("This person is not currently in the room. An administrator can remove their membership.");
         return selected;
+    }
+    synchronized void roomMembershipRemoved(long dialog,long user) {
+        getWritableDatabase().delete("room_affiliations","room=? AND user=?",new String[]{Long.toString(-dialog),Long.toString(user)});
+        mentionNamesCache.remove(dialog);
     }
     synchronized int newerMessages(long peer,int anchor) {
         try(Cursor c=getReadableDatabase().rawQuery("SELECT count(*) FROM messages m JOIN messages a ON a.id=? WHERE m.peer=? AND m.deleted=0"+pendingClause("m")+" AND (m.time_ms>a.time_ms OR (m.time_ms=a.time_ms AND m.archive_order>a.archive_order) OR (m.time_ms=a.time_ms AND m.archive_order=a.archive_order AND m.id>a.id)) AND NOT EXISTS(SELECT 1 FROM corrections x WHERE x.message=m.id AND x.resolved!=0) AND NOT EXISTS(SELECT 1 FROM reaction_sources s WHERE s.message=m.id)",new String[]{Integer.toString(anchor),Long.toString(peer)})) { c.moveToFirst(); return c.getInt(0); }

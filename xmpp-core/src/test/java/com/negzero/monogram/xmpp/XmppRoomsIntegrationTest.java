@@ -14,6 +14,24 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @EnabledIfEnvironmentVariable(named="MONOGRAM_IT",matches="1")
 class XmppRoomsIntegrationTest {
+    @Test void removesOfflineMembershipAndOnlineSessionsOnlyAfterServerApproval() throws Exception {
+        XmppSession.initializeOmemo(new File(root,"keys"),LegacyOmemoTestDatabase.shared());
+        try(XmppSession alice=session("alice",4801,new LinkedBlockingQueue<>());XmppSession bob=session("bob",4802,new LinkedBlockingQueue<>())) {
+            alice.connect();bob.connect();String room=alice.rooms.createPrivate("Alice","Member removal").room.toString();
+            alice.rooms.invite(room,"roombob@localhost","Local test");bob.rooms.join(room,"Bob",null);
+            eventually(()->alice.rooms.state(room).occupants.size()==2 && bob.rooms.state(room).occupants.size()==2);
+            assertThrows(org.jivesoftware.smack.XMPPException.XMPPErrorException.class,()->bob.rooms.removeMember(room,"roomalice@localhost"));
+            assertEquals("owner",alice.rooms.affiliations(room).get("roomalice@localhost"));assertTrue(alice.rooms.state(room).joined);
+            bob.rooms.leave(room);eventually(()->alice.rooms.state(room).occupants.size()==1);
+            alice.rooms.removeMember(room,"roombob@localhost");assertFalse(alice.rooms.affiliations(room).containsKey("roombob@localhost"));
+            assertThrows(org.jivesoftware.smack.XMPPException.XMPPErrorException.class,()->bob.rooms.join(room,"Bob",null));
+            alice.rooms.affiliation(room,"roombob@localhost","member");bob.rooms.join(room,"Bob",null);
+            eventually(()->alice.rooms.state(room).occupants.size()==2);
+            alice.rooms.removeMember(room,"roombob@localhost");
+            eventually(()->!bob.rooms.state(room).joined && alice.rooms.state(room).occupants.size()==1);
+            assertFalse(alice.rooms.affiliations(room).containsKey("roombob@localhost"));
+        }
+    }
     @Test void kickingWaitsForServerAndPreservesMembershipOnDenial() throws Exception {
         XmppSession.initializeOmemo(new File(root,"keys"),LegacyOmemoTestDatabase.shared());
         try(XmppSession alice=session("alice",4701,new LinkedBlockingQueue<>());XmppSession bob=session("bob",4702,new LinkedBlockingQueue<>())) {
@@ -39,7 +57,6 @@ class XmppRoomsIntegrationTest {
             assertThrows(IllegalStateException.class,()->alice.rooms.memberAction(room,selected,XmppRooms.MemberAction.KICK));
         }
     }
-
     @Test void structuredRoomPollsKeepOptionsWithoutBodiesAndSendMatchingClosure()throws Exception {
         XmppSession.initializeOmemo(new File(root,"keys"),LegacyOmemoTestDatabase.shared());
         BlockingQueue<XmppRoomMessage> a=new LinkedBlockingQueue<>(),b=new LinkedBlockingQueue<>();

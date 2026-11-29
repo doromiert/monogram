@@ -416,6 +416,27 @@ public final class XmppRooms implements AutoCloseable {
         }
         queueState(chat);
     }
+    /** Native member lists include offline affiliations as well as current occupants. */
+    public void removeMember(String jid,String address) throws Exception {
+        MultiUserChat chat=chat(jid);Jid target=JidCreate.from(address);
+        if(!chat.isJoined()) throw new IllegalStateException("Join the room before removing members.");
+        if(!target.isEntityBareJid()) throw new IllegalArgumentException("A member's bare XMPP address is required.");
+        if(target.equals(connection.getUser().asBareJid())) throw new IllegalArgumentException("Use Leave Group to leave this room yourself.");
+        boolean kicked=false;
+        for(EntityFullJid from:chat.getOccupants()) {
+            org.jivesoftware.smackx.muc.Occupant occupant=chat.getOccupant(from);
+            if(occupant!=null && occupant.getJid()!=null && target.equals(occupant.getJid().asBareJid())) {
+                chat.kickParticipant(from.getResourcepart(),"Removed by a room administrator");
+                kicked=true;
+            }
+        }
+        try { chat.revokeMembership(target); }
+        catch(Exception failed) {
+            if(kicked) throw new XmppRequestException("The participant was removed, but membership removal could not be confirmed",failed);
+            throw failed;
+        }
+        queueState(chat);
+    }
     public void subject(String jid,String subject) throws Exception { chat(jid).changeSubject(subject); }
     private void deliver(MultiUserChat chat,Message wire,String body,boolean encrypted,boolean readable) { deliver(chat,wire,body,encrypted,readable,null); }
     private void deliver(MultiUserChat chat,Message wire,String body,boolean encrypted,boolean readable,String fingerprint) {

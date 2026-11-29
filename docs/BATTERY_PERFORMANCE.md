@@ -126,3 +126,16 @@ opens Android's native request. The final native dialog draw took 21 ms; observe
 draws were 9–25 ms. Other first-setup notification/media permission requests were
 already granted for this isolated acceptance run. No physical phone or
 manufacturer-specific battery settings were exercised.
+
+### Featured sticker retry termination (0.2.247)
+
+A bounded trace on Android37 / Monogram0.2.246 showed native featured-sticker
+callbacks repeatedly requesting Telegram-only catalogs. Unsupported requests
+returned errors, triggering MediaDataController's one-second retry path. The XMPP
+adapter now returns successful empty sticker and emoji catalogs so the native
+loader can cache completion. Private installed packs and sync stay separate.
+Account-scoped pack storage names reuse the identical legacy hash string rather
+than formatting its bytes repeatedly during rendering. A focused test checks
+identity-preserving scope reuse and account changes. These observations do not
+establish the cause of the user's temporary warmth/slowdown, which resolved before
+a controlled comparison. Sampling ended and owned phone profiler files were removed.

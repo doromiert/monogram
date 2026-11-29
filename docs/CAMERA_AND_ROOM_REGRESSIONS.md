@@ -58,20 +58,21 @@ original by its author. Existing pending room retractions can reconcile on refre
 References: https://xmpp.org/extensions/xep-0461.html#businessrules-id and
 https://xmpp.org/extensions/xep-0424.html#businessrules
 
-### MUC participant removal (0.2.246)
+### MUC member removal (0.2.247)
 
-The standard Android profile/member lists previously removed a row immediately,
-while the XMPP bridge rejected deleting any chat user other than oneself. Route
-native deleteChatUser requests for other occupants through the existing Smack
-XEP-0045 kick operation instead. Resolve the projected native user ID against
-current room occupants and account identities; include all current sessions of
-that user, reject stale/foreign/self selections, and keep kick separate from
-membership revocation or banning. Execute it on the room worker, fence account
-and connection changes, and refresh room state after server acknowledgement.
+Android's native profile/member lists previously hid rows before an unsupported
+XMPP request failed. Removal now waits for server acknowledgement and displays
+server errors without pretending success. Work runs on the room executor with
+account/connection fences and immediate pending feedback.
 
-Standard list/profile removal now shows pending feedback and updates its local
-row or success bulletin only after acknowledgement. A rejection leaves the row
-intact and exposes the room-server error. The separate XMPP room settings page
-already used the kick backend. Desktop now offers the same server-authorized
-kick from room participant profiles, with native confirmation and error feedback.
-No live human-room membership is changed by automated verification.
+The native members list includes offline affiliations. For a known bare account
+JID, Remove Member now revokes membership using XEP-0045 muc#admin affiliation=none;
+current sessions are kicked first. Anonymous occupants retain nickname-based kicks.
+Self-removal remains the existing leave operation. Acknowledged membership removal
+updates the local affiliation cache and fences older in-flight roster snapshots.
+It is not a ban. The separate room-settings kick action remains a live-occupant kick.
+
+Four Android mapping/cache/executor regressions pass. Real local Prosody tests
+verify member denial, owner removal of offline membership, rejected rejoin after
+removal, and removal of an online member. No real human-room membership is changed
+by automated verification. Physical-phone acceptance remains a separate check.

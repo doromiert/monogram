@@ -32,3 +32,20 @@ motion-photo preparation failure happened before any upload body was sent.
 - [x] Build established-key afatDebug APK with betaID, verify update compatibility, and pass62.86seconds startup/crash monitoring (62PID samples, zero crashes).
 
 APK delivery: `.private/State/monogram-mixed-preview/monogram-0.2.240-mixed-links-arm64.apk`, SHA256 `71d48f419e349d0a8ce5f9553becf3d7ee1eb5cacb8c33438a2d5db8a1fc2ace`. Two unchanged CMake JNI outputs reused after prior-tested hash verification; all eight required native libraries packaged. No physical phone was accessed.
+
+## Bob's mobile reports (2026-11-29; reported version unknown)
+
+- [ ] Attachment notifications say "file" for stickers, images and videos; show the correct media kind.
+- [ ] Closing/reopening can leave Monogram disconnected without retrying; verify lifecycle and reconnection.
+- [ ] Typing indicators are missing.
+- [ ] Per-user online status is missing/replaced by server connection status; verify contact presence independently.
+- [ ] Reaction notifications are missing.
+- [ ] Add the option to hide/remove the Contacts page, as in Telegram.
+- [ ] History search stops at the last 50 downloaded messages; support searching/paging the full available history.
+- [ ] Notifications still use the Telegram glyph; use Monogram branding.
+- [ ] Reaction choices are not ordered by frequent use.
+- [ ] Suppress link previews when a page has too little meaningful metadata (reported example: https://blade0.net).
+- [ ] Feature idea: companion Watch app. No watch test hardware is available; user has invited Bob to explore it separately.
+
+These are recorded reports, not claims of reproduced failures. Check the reporter's
+installed version and the affected settings when verifying each item.

@@ -4004,6 +4004,7 @@ public final class MonogramController {
         });
     }
     private final java.util.Map<Long,XmppSession> rosterLoads=new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<Long,Long> rosterVersions=new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Map<Long,Long> rosterAttempts=new java.util.concurrent.ConcurrentHashMap<>();
     public void refreshRoomRoster(long dialog,boolean force) {
         XmppSession expected=session;long epoch=sessionEpoch;
@@ -4011,13 +4012,16 @@ public final class MonogramController {
         long now=android.os.SystemClock.elapsedRealtime();
         if((!force && now-rosterAttempts.getOrDefault(dialog,Long.MIN_VALUE/2)<30000) || rosterLoads.putIfAbsent(dialog,expected)!=null) return;
         rosterAttempts.put(dialog,now);
+        final long revision=rosterVersions.getOrDefault(dialog,0L);
         roomWorker.execute(() -> {
             try {
                 requireRoomSession(expected,epoch);
                 java.util.Map<String,String> members=expected.rooms.roster(store.room(dialog).jid);
                 worker.execute(() -> {
                     try {
-                        requireRoomSession(expected,epoch);store.roomRoster(dialog,members);publishRoom(dialog);
+                        requireRoomSession(expected,epoch);
+                        if(rosterVersions.getOrDefault(dialog,0L)!=revision) return;
+                        store.roomRoster(dialog,members);publishRoom(dialog);
                         publishRoomInfo(dialog,expected,epoch);
                     } catch(Exception failed) { /* Keep the last complete roster if the account changed or storage failed. */ }
                     finally { rosterLoads.remove(dialog,expected); }
@@ -4378,6 +4382,10 @@ public final class MonogramController {
     private TLObject handle(TLObject request) throws Exception { return handle(request,null); }
     private TLObject handle(TLObject request,String requiredEncryption) throws Exception { return handle(request,requiredEncryption,null); }
     private TLObject handle(TLObject request,String requiredEncryption,String pollXml) throws Exception {
+        // Telegram's featured catalog is unavailable on XMPP. A successful empty
+        // catalog ends the native loader's error/retry cycle without publishing packs.
+        if(request instanceof TLRPC.TL_messages_getFeaturedStickers || request instanceof TLRPC.TL_messages_getFeaturedEmojiStickers)
+            return new TLRPC.TL_messages_featuredStickers();
         TLObject localFilters=MonogramLocalFilters.handle(request);if(localFilters!=null) return localFilters;
         TLObject storyResult=stories().handle(request);if(storyResult!=null) return storyResult;
         if(request instanceof TLRPC.TL_messages_getQuickReplyMessages) {
@@ -4627,6 +4635,16 @@ public final class MonogramController {
                 XmppSession expected=session();long epoch=sessionEpoch;long dialog=-leave.chat_id;
                 String jid=store.jid(dialog);
                 com.negzero.monogram.xmpp.XmppRooms.State state=expected.rooms.state(jid);
+                String address=store.jid(leave.user_id.user_id);
+                if(org.jxmpp.jid.impl.JidCreate.from(address).isEntityBareJid()) {
+                    expected.rooms.removeMember(jid,address);
+                    return worker.submit(() -> {
+                        requireRoomSession(expected,epoch);rosterVersions.merge(dialog,1L,Long::sum);
+                        store.roomMembershipRemoved(dialog,leave.user_id.user_id);
+                        store.roomState(expected.rooms.state(jid),self);publishRoom(dialog);
+                        return roomUpdates(dialog);
+                    }).get();
+                }
                 ArrayList<com.negzero.monogram.xmpp.XmppRooms.Occupant> selected=store.kickTargets(dialog,leave.user_id.user_id,self,state);
                 for(com.negzero.monogram.xmpp.XmppRooms.Occupant occupant:selected) {
                     requireRoomSession(expected,epoch);

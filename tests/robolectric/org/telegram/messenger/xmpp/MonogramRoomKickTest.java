@@ -26,6 +26,15 @@ public class MonogramRoomKickTest {
         assertEquals(bob,store.knownOccupant("friends@conference.example.org/bob-id"));
         assertThrows(IllegalArgumentException.class,()->store.kickTargets(room,self,self,state));
     }
+    @Test public void acknowledgedOfflineMembershipRemovalPreservesOtherMembers() throws Exception {
+        java.util.Map<String,String> members=new java.util.LinkedHashMap<>();members.put("alice@example.org","owner");members.put("bob@example.org","member");
+        store.roomRoster(room,members);
+        store.getWritableDatabase().execSQL("UPDATE room_participants SET active=0 WHERE user=?",new Object[]{bob});
+        assertTrue(store.roomMember(-room,bob));assertEquals(2,store.roomFull(room,self).full_chat.participants.participants.size());
+        store.roomMembershipRemoved(room,bob);
+        assertFalse(store.roomMember(-room,bob));assertTrue(store.roomMember(-room,self));
+        assertEquals(1,store.roomFull(room,self).full_chat.participants.participants.size());
+    }
     @Test public void staleForeignOrDepartedTargetsCannotRemoveAnotherUser() throws Exception {
         XmppRooms.State other=MessageFixture.mixState("other@conference.example.org","alice-id",true);
         assertThrows(IllegalStateException.class,()->store.kickTargets(room,bob,self,other));
