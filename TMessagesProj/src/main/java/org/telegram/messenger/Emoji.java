@@ -39,6 +39,7 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
@@ -222,9 +223,59 @@ public class Emoji {
         return emoji;
     }
 
+    /** Adds presentation selectors only for drawing; stored and sent text stays untouched. */
+    static String systemEmojiCode(String emoji) {
+        int length = emoji.length();
+        for (int i = 0; i < length; i++) {
+            int codePoint = Character.codePointAt(emoji, i);
+            int codePointLength = Character.charCount(codePoint);
+            if (codePoint == 0x20E3) {
+                return emoji;
+            } else if (needsSystemEmojiPresentation(emoji, i, codePoint, codePointLength)) {
+                int insertion = i + codePointLength;
+                emoji = emoji.substring(0, insertion) + "\uFE0F" + emoji.substring(insertion);
+                length++;
+                i = insertion;
+            } else {
+                i += codePointLength - 1;
+            }
+        }
+        return emoji;
+    }
+
+    private static boolean isSystemEmojiPresentationBase(int codePoint) {
+        if (codePoint <= Character.MAX_VALUE) {
+            return Arrays.binarySearch(EmojiData.emojiVariationBasesBmp, codePoint) >= 0;
+        }
+        return Arrays.binarySearch(EmojiData.emojiVariationBasesSupplementary, codePoint) >= 0;
+    }
+
+    private static boolean needsSystemEmojiPresentation(CharSequence text, int index, int codePoint, int codePointLength) {
+        if (!isSystemEmojiPresentationBase(codePoint)) return false;
+        int next = index + codePointLength;
+        if (next < text.length() && (text.charAt(next) == '\uFE0E' || text.charAt(next) == '\uFE0F')) return false;
+        int nextCodePoint = next < text.length() ? Character.codePointAt(text, next) : -1;
+        int previousCodePoint = index > 0 ? Character.codePointBefore(text, index) : -1;
+        if (previousCodePoint == 0x200D || nextCodePoint == 0x200D || nextCodePoint >= 0x1F3FB && nextCodePoint <= 0x1F3FF) return false;
+        boolean keycapBase = codePoint == '#' || codePoint == '*' || codePoint >= '0' && codePoint <= '9';
+        return !keycapBase || nextCodePoint == 0x20E3;
+    }
+
+    private static boolean hasMissingSystemEmojiPresentation(CharSequence text) {
+        for (int i = 0; i < text.length(); i++) {
+            int codePoint = Character.codePointAt(text, i);
+            int codePointLength = Character.charCount(codePoint);
+            if (needsSystemEmojiPresentation(text, i, codePoint, codePointLength)) {
+                return true;
+            }
+            i += codePointLength - 1;
+        }
+        return false;
+    }
+
     public static EmojiDrawable getEmojiDrawable(CharSequence code) {
         if (SharedConfig.useSystemEmoji && code != null && (getDrawableInfo(code) != null || CompoundEmoji.isHandshake(code.toString()) != null)) {
-            SystemEmojiDrawable drawable = new SystemEmojiDrawable(code.toString());
+            SystemEmojiDrawable drawable = new SystemEmojiDrawable(systemEmojiCode(code.toString()));
             drawable.setBounds(0, 0, drawImgSize, drawImgSize);
             return drawable;
         }
@@ -667,9 +718,21 @@ public class Emoji {
         ArrayList<EmojiSpanRange> emojis = null;
         if (SharedConfig.useSystemEmoji) {
             cs = systemText(cs, createNew);
-            if (emojiOnly == null) return cs;
+            if (emojiOnly == null && !hasMissingSystemEmojiPresentation(cs)) return cs;
             emojis = parseEmojis(cs, emojiOnly);
-            if (emojiOnly[0] == 0) return cs;
+            for (int i = 0; i < emojis.size(); ++i) {
+                EmojiSpanRange range = emojis.get(i);
+                range.code = cs.subSequence(range.start, range.end);
+            }
+            if (emojiOnly == null || emojiOnly[0] == 0) {
+                for (int i = emojis.size() - 1; i >= 0; --i) {
+                    EmojiSpanRange range = emojis.get(i);
+                    if (systemEmojiCode(range.code.toString()).contentEquals(range.code)) {
+                        emojis.remove(i);
+                    }
+                }
+                if (emojis.isEmpty()) return cs;
+            }
             // Emoji-only messages need resizable spans too; getEmojiDrawable still uses the device font.
         }
         Spannable s;

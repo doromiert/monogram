@@ -1596,7 +1596,8 @@ final class MonogramStore extends SQLiteOpenHelper {
         if (original.dialog_id != peer) throw new IllegalArgumentException("Reply target belongs to another conversation");
         String author = null, id = null;
         if(peer<0) {
-            try(Cursor c=getReadableDatabase().rawQuery("SELECT i.value,a.occupant FROM message_ids i LEFT JOIN room_message_actors a ON a.message=i.message WHERE i.message=? AND i.kind='archive' ORDER BY i.rowid LIMIT 1",new String[]{Integer.toString(target)})) {
+            // Room MAM results may omit the embedded stanza-id; their archive UID is authoritative too.
+            try(Cursor c=getReadableDatabase().rawQuery("SELECT i.value,a.occupant FROM message_ids i LEFT JOIN room_message_actors a ON a.message=i.message WHERE i.message=? AND i.kind IN ('archive','mam') ORDER BY CASE i.kind WHEN 'archive' THEN 0 ELSE 1 END,i.rowid LIMIT 1",new String[]{Integer.toString(target)})) {
                 if(c.moveToFirst()) { id=c.getString(0); author=c.getString(1); }
             }
         } else {
@@ -1885,7 +1886,8 @@ final class MonogramStore extends SQLiteOpenHelper {
         sql += calendarClause(window);
         if (offset != 0) {
             String compare = forward ? ">" : "<";
-            sql += " AND (m.time_ms" + compare + "a.time_ms OR (m.time_ms=a.time_ms AND m.archive_order" + compare
+            // Give older SQLite an index range before applying the exact, tie-safe timeline comparison.
+            sql += " AND m.time_ms" + compare + "=a.time_ms AND (m.time_ms" + compare + "a.time_ms OR (m.time_ms=a.time_ms AND m.archive_order" + compare
                     + "a.archive_order) OR (m.time_ms=a.time_ms AND m.archive_order=a.archive_order AND m.id" + compare + "a.id))";
         }
         sql += forward ? " ORDER BY m.time_ms ASC,m.archive_order ASC,m.id ASC LIMIT ?"

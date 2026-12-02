@@ -5916,7 +5916,7 @@ public class ChatAttachAlert extends BottomSheet implements NotificationCenter.N
             ArrayList<MediaController.AudioEntry> audios=audioLayout.getDraftAudios();ArrayList<String> paths=new ArrayList<>();for(MediaController.AudioEntry audio:audios) paths.add(audio.messageObject.messageOwner.attachPath);
             mediaDraft.saveFiles("audio",paths,audios,getCommentView().getText(),captionAbove,sending);
         } else if(currentAttachLayout==contactsLayout && contactsLayout!=null) mediaDraft.saveSelections("contacts",java.util.Collections.emptyList(),null,contactsLayout.getDraftContacts(),null,getCommentView().getText(),captionAbove,sending);
-        else if(currentAttachLayout==photoLayout) mediaDraft.save(photoLayout.getSelectedPhotos(),photoLayout.getSelectedPhotosOrder(),getCommentView().getText(),captionAbove,sending);
+        else if(currentAttachLayout==photoLayout || currentAttachLayout==photoPreviewLayout) mediaDraft.save(photoLayout.getSelectedPhotos(),photoLayout.getSelectedPhotosOrder(),getCommentView().getText(),captionAbove,sending);
     }
     public void tagMediaDraft(SendMessagesHelper.SendingMediaInfo info,MediaController.PhotoEntry photo) { if(mediaDraft!=null) mediaDraft.tag(info,photo); }
     private void mediaDraftError(String message) {

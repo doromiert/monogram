@@ -96,6 +96,12 @@ public final class XmppSession implements AutoCloseable {
     private static final class ManagedConnection extends XMPPTCPConnection {
         private final DirectTlsSocketFactory direct;
         ManagedConnection(XMPPTCPConnectionConfiguration config) { super(config);direct=config.getSocketFactory() instanceof DirectTlsSocketFactory?(DirectTlsSocketFactory)config.getSocketFactory():null; }
+        @Override public synchronized void instantShutdown() {
+            super.instantShutdown();
+            // Smack 4.4.8 can retain these flags when another resumption attempt fails.
+            connected = false;
+            authenticated = false;
+        }
         @Override public boolean isSecureConnection(){return direct==null?super.isSecureConnection():direct.secure();}
         @Override protected void parseAndProcessStanza(org.jivesoftware.smack.xml.XmlPullParser parser)
                 throws org.jivesoftware.smack.xml.XmlPullParserException, java.io.IOException, InterruptedException {
@@ -136,7 +142,6 @@ public final class XmppSession implements AutoCloseable {
     public final XmppFingerprints fingerprints;
     private final OmemoManager omemo;
     private final XmppLegacyDiscovery legacyDiscovery;
-    private final java.util.Map<String,Long> deviceListRefresh=new java.util.concurrent.ConcurrentHashMap<>();
     private final IdentityTrust trust;
     private final XmppOmemo2 modern;
     private volatile XmppPqOmemo pq;
@@ -1321,7 +1326,7 @@ public final class XmppSession implements AutoCloseable {
     }
     private OmemoMessage.Sent encryptLegacy(EntityBareJid recipient,String body) throws Exception {
         try {
-            if (sendingDevices(recipient.toString()).isEmpty()) throw new OmemoSendException(OmemoSendException.Reason.NO_DEVICES);
+            if (omemo.getDevicesOf(recipient).isEmpty() && sendingDevices(recipient.toString()).isEmpty()) throw new OmemoSendException(OmemoSendException.Reason.NO_DEVICES);
         } catch (org.jivesoftware.smack.XMPPException.XMPPErrorException e) {
             if (e.getStanzaError().getCondition() == org.jivesoftware.smack.packet.StanzaError.Condition.item_not_found) {
                 throw new OmemoSendException(OmemoSendException.Reason.NO_DEVICES);
@@ -1359,8 +1364,7 @@ public final class XmppSession implements AutoCloseable {
         }
         if(mode==XmppMessage.Encryption.PQ_OMEMO) {
             if(!pqAvailable()) return false;
-            java.util.List<PqOmemoDevice.Fingerprint> devices=pq().discover(jid);
-            return devices.stream().anyMatch(device -> device.trusted) && devices.stream().allMatch(device -> device.trusted || device.blocked);
+            pq().probe(directRecipient(jid).toString());return true;
         }
         if(mode==XmppMessage.Encryption.OMEMO2) {
             awaitModernSetup();
@@ -1381,7 +1385,6 @@ public final class XmppSession implements AutoCloseable {
         try {
             if(connection.getUser()!=null && !contact.equals(connection.getUser().asBareJid())) return refreshRemoteDevices(contact);
             omemo.requestDeviceListUpdateFor(contact);
-            deviceListRefresh.put(contact.toString(),System.nanoTime());
             return omemo.getDevicesOf(contact);
         } catch (org.jivesoftware.smack.XMPPException.XMPPErrorException e) {
             if (e.getStanzaError().getCondition() == org.jivesoftware.smack.packet.StanzaError.Condition.item_not_found) return java.util.Collections.emptySet();
@@ -1410,24 +1413,13 @@ public final class XmppSession implements AutoCloseable {
                 OmemoSendException retry=new OmemoSendException(OmemoSendException.Reason.ROOM_CHANGED,"Device list changed during lookup; retry the message.");retry.initCause(changed);throw retry;
             }
             if(closed || generation!=lifecycle.get()) throw new OmemoSendException(OmemoSendException.Reason.ROOM_CHANGED);
-            deviceListRefresh.put(contact.toString(),System.nanoTime());return devices;
+            return devices;
         }
     }
-    private final java.util.concurrent.ExecutorService deviceRefreshWorker=java.util.concurrent.Executors.newSingleThreadExecutor(r -> { Thread thread=new Thread(r,"Monogram device lists"); thread.setDaemon(true); return thread; });
-    private final Set<String> pendingDeviceRefresh=java.util.concurrent.ConcurrentHashMap.newKeySet();
     private Set<OmemoDevice> sendingDevices(String address) throws Exception {
-        EntityBareJid contact=JidCreate.entityBareFrom(address);
-        Set<OmemoDevice> cached=omemo.getDevicesOf(contact);
-        if(cached.isEmpty()) return devices(address);
-        Long refreshed=deviceListRefresh.get(address);
-        if((refreshed==null || System.nanoTime()-refreshed>java.util.concurrent.TimeUnit.MINUTES.toNanos(1)) && pendingDeviceRefresh.add(address)) {
-            try { deviceRefreshWorker.execute(() -> {
-                try { devices(address); }
-                catch(Exception unavailable) { deviceListRefresh.put(address,System.nanoTime()); }
-                finally { pendingDeviceRefresh.remove(address); }
-            }); } catch(java.util.concurrent.RejectedExecutionException stopped) { pendingDeviceRefresh.remove(address); }
-        }
-        return cached;
+        Set<OmemoDevice> cached=omemo.getDevicesOf(JidCreate.entityBareFrom(address));
+        // PEP updates the persistent list. Sending only discovers an unknown recipient.
+        return cached.isEmpty() ? devices(address) : cached;
     }
     public OmemoFingerprint fingerprint(OmemoDevice device) throws Exception { return omemo.getFingerprint(device); }
     static String hex(byte[] bytes) { StringBuilder result=new StringBuilder(); for(byte value:bytes) result.append(String.format(java.util.Locale.ROOT,"%02x",value&255)); return result.toString(); }
@@ -1485,7 +1477,7 @@ public final class XmppSession implements AutoCloseable {
         synchronized(modernInboxLock) { modernInbox.clear();modernInboxBytes=0;modernInboxLock.notifyAll(); }
         synchronized(legacyInboxLock) { legacyInbox.clear();legacyInboxBytes=0;legacyInboxLock.notifyAll(); }
         MonogramLegacyOmemoService.instance().unregister(omemo);legacyWorker.shutdownNow();
-        if (modern != null) modern.close(); if (pq != null) pq.close(); crypto.shutdownNow(); deviceRefreshWorker.shutdownNow();
+        if (modern != null) modern.close(); if (pq != null) pq.close(); crypto.shutdownNow();
         muji.close(); calls.close(); chatStates.close(); contacts.close(); blocking.close(); rooms.close(); bookmarks.close(); spaces.close(); readSync.close(); fingerprints.close();
         ReconnectionManager manager = ReconnectionManager.getInstanceFor(connection);
         manager.disableAutomaticReconnection(); manager.abortPossiblyRunningReconnection();

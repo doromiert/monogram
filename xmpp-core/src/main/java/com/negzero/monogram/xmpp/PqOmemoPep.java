@@ -33,17 +33,18 @@ final class PqOmemoPep {
         }
     }
     Set<Integer> devices(String peer) throws Exception { return Omemo2DeviceList.ids(item(peer,DEVICES,null),NS); }
-    void initialize(PqOmemoBundle bundle) throws Exception {
+    Set<Integer> initialize(PqOmemoBundle bundle) throws Exception {
         requireAccount();
         devices(device.jid); // Establish that reading our list succeeds before publishing anything.
         publish(BUNDLES,Integer.toString(device.id),bundle.xml(),"max");
-        announce(); ensureOpen(DEVICES); ensureOpen(BUNDLES);
+        Set<Integer> verified=announce();ensureOpen(DEVICES);ensureOpen(BUNDLES);return verified;
     }
-    void announce() throws Exception {
-        Omemo2DeviceList.announce(new Omemo2DeviceList.Store() {
+    Set<Integer> announce() throws Exception {
+        StandardExtensionElement verified=Omemo2DeviceList.announce(new Omemo2DeviceList.Store() {
             public StandardExtensionElement read() throws Exception { return item(device.jid,DEVICES,null); }
             public void publish(StandardExtensionElement value) throws Exception { PqOmemoPep.this.publish(DEVICES,"current",value,"1"); }
         },device.id,NS);
+        return Omemo2DeviceList.ids(verified,NS);
     }
     void publishBundle(PqOmemoBundle bundle) throws Exception { publish(BUNDLES,Integer.toString(device.id),bundle.xml(),"max"); }
     private void requireAccount() {

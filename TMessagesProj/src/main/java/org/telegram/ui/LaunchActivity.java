@@ -359,12 +359,13 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     private SparseIntArray requestedPermissions = new SparseIntArray();
     private int requsetPermissionsPointer = 5934;
     public static boolean systemBlurEnabled;
-    private Consumer<Boolean> blurListener = new Consumer<Boolean>() {
+    private static final class SystemBlurListener implements Consumer<Boolean> {
         @Override
         public void accept(Boolean aBoolean) {
             systemBlurEnabled = aBoolean;
         }
-    };
+    }
+    private final Consumer<Boolean> blurListener = new SystemBlurListener();
 
     private FlagSecureReason flagSecureReason;
     private final LiteMode.BatteryReceiver batteryReceiver = new LiteMode.BatteryReceiver();
@@ -6589,6 +6590,11 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     @Override
     protected void onDestroy() {
         if (monogramConnectionNotice != null) monogramConnectionNotice.hide();
+        AndroidUtilities.cancelRunOnUIThread(monogramBatteryCheck);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Release the system registration even when destruction precedes decor detachment.
+            getWindowManager().removeCrossWindowBlurEnabledListener(blurListener);
+        }
         isActive = false;
         activeInstanceCount--;
         unregisterReceiver(batteryReceiver);
@@ -6641,6 +6647,9 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && frameMetricsOverlayView != null) {
             frameMetricsOverlayView.detach();
         }
+        // A stopped activity may be destroyed without the process exiting.
+        if (instance == this) instance = null;
+        if (staticInstanceForAlerts == this) staticInstanceForAlerts = null;
     }
 
     private static void onDestroyStaticResources() {

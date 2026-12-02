@@ -5333,8 +5333,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 groupId = 0; newMsg.grouped_id = 0; newMsg.flags &= ~131072;
                 if (newMsg.params == null) newMsg.params = new HashMap<>();
                 if (newMsg.params.containsKey("monogramCaption")) monogramCaption = newMsg.params.get("monogramCaption");
-                else if (caption != null && !caption.isEmpty()) newMsg.params.put("monogramCaption", caption);
-                newMsg.message = ""; newMsg.entities.clear(); newMsg.flags &= ~TLRPC.MESSAGE_FLAG_HAS_ENTITIES;
+                org.telegram.messenger.xmpp.MonogramFileRequest.prepareCaption(newMsg,monogramCaption);
                 org.telegram.messenger.xmpp.MonogramFileRequest.prepareProgress(newMsg,monogramSource);
             }
             if (stars > 0) {

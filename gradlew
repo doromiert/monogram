@@ -65,6 +65,16 @@ cd "`dirname \"$PRG\"`/" >&-
 APP_HOME="`pwd -P`"
 cd "$SAVED" >&-
 
+# AGP's legacy analytics ignores ANDROID_USER_HOME. Contain its JVM-home fallback
+# while keeping the modern Android settings and signing-key directory unchanged.
+if [ -n "${ANDROID_USER_HOME:-}" ] && ! $cygwin && ! $msys; then
+    monogram_java_home="${GRADLE_USER_HOME:-$APP_HOME/.gradle}/java-home"
+    mkdir -p "$monogram_java_home" || die "Could not create Gradle's private Java home"
+    export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Duser.home=\"$monogram_java_home\""
+    # AGP interprets this deprecated alias differently from its analytics library.
+    unset ANDROID_PREFS_ROOT
+fi
+
 CLASSPATH=$APP_HOME/gradle/wrapper/gradle-wrapper.jar
 
 # Determine the Java command to use to start the JVM.

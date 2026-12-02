@@ -91,11 +91,13 @@ final class MonogramReactions {
         try(Cursor c=store.getReadableDatabase().rawQuery("SELECT 1 FROM reaction_events WHERE peer=? AND actor=? AND wire=? AND protocol=?",new String[]{Long.toString(peer),actor,wire,Integer.toString(message.encryption.ordinal())})) { return c.moveToFirst(); }
     }
     int resolve(long peer,String target) {
-        String sql=peer<0 ? "i.kind='archive' AND i.value=?"
-                : "((i.kind='origin' AND i.value=?) OR (i.kind='stanza' AND substr(i.value,instr(i.value,char(10))+1)=?))";
-        String[] args=peer<0 ? new String[]{Long.toString(peer),target} : new String[]{Long.toString(peer),target,target};
+        // Separate indexed branches avoid scanning every ID in the conversation for each reaction.
+        String sql=peer<0 ? "SELECT DISTINCT i.message FROM message_ids i WHERE i.peer=? AND i.kind IN ('archive','mam') AND i.value=?"
+                : "SELECT i.message FROM message_ids i WHERE i.peer=? AND i.kind='origin' AND i.value=?"
+                +" UNION SELECT i.message FROM message_ids i WHERE i.peer=? AND i.kind='stanza' AND i.reply_id=?";
+        String[] args=peer<0 ? new String[]{Long.toString(peer),target} : new String[]{Long.toString(peer),target,Long.toString(peer),target};
         int found=0;
-        try(Cursor c=store.getReadableDatabase().rawQuery("SELECT DISTINCT i.message FROM message_ids i WHERE i.peer=? AND ("+sql+")",args)) {
+        try(Cursor c=store.getReadableDatabase().rawQuery(sql,args)) {
             while(c.moveToNext()) {
                 int candidate=c.getInt(0);
                 try(Cursor correction=store.getReadableDatabase().rawQuery("SELECT resolved FROM corrections WHERE message=? AND resolved!=0",new String[]{Integer.toString(candidate)})) { if(correction.moveToFirst()) candidate=correction.getInt(0); }
@@ -107,7 +109,7 @@ final class MonogramReactions {
     String target(int message,long peer,long self) {
         if(store.getMessage(message,self).dialog_id!=peer || store.hiddenCorrection(message)) throw new IllegalArgumentException("Message is unavailable");
         String target=null;
-        try(Cursor c=store.getReadableDatabase().rawQuery("SELECT kind,value FROM message_ids WHERE message=? AND kind IN ("+(peer<0 ? "'archive'" : "'origin','stanza'")+") ORDER BY CASE kind WHEN 'origin' THEN 0 ELSE 1 END,rowid",new String[]{Integer.toString(message)})) {
+        try(Cursor c=store.getReadableDatabase().rawQuery("SELECT kind,value FROM message_ids WHERE message=? AND kind IN ("+(peer<0 ? "'archive','mam'" : "'origin','stanza'")+") ORDER BY CASE kind WHEN 'archive' THEN 0 WHEN 'origin' THEN 0 ELSE 1 END,rowid",new String[]{Integer.toString(message)})) {
             while(c.moveToNext()) {
                 String value=c.getString(1); if(c.getString(0).equals("stanza")) value=value.substring(value.indexOf('\n')+1);
                 if(resolve(peer,value)==message) { target=value; break; }

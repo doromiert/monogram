@@ -582,8 +582,8 @@ public final class MonogramController {
         AndroidUtilities.cancelRunOnUIThread(retryConnection);
         state(ConnectionsManager.ConnectionStateConnecting);
         worker.execute(() -> {
+            XmppSession existing = session;
             try {
-                XmppSession existing = session;
                 if (!force && existing != null) {
                     // Retain stream resumption and initialized keys on automatic reconnects.
                     if (!existing.connection().isConnected()) existing.connection().connect();
@@ -591,7 +591,11 @@ public final class MonogramController {
                 } else connect(new Account(preferences.getString("jid", ""), preferences.getString("host", ""), preferences.getInt("port", 5222), "Monogram"),
                         vault.decrypt(preferences.getString("credential", "")));
             }
-            catch (Exception e) { state(ConnectionsManager.ConnectionStateWaitingForNetwork); retryConnection(); }
+            catch (Exception e) {
+                // A failed login must not leave the next retry on a half-open transport.
+                if (!force && existing != null && session == existing) existing.connection().instantShutdown();
+                state(ConnectionsManager.ConnectionStateWaitingForNetwork); retryConnection();
+            }
             finally { synchronized (this) { restoring = false; } }
         });
     }
@@ -2766,7 +2770,7 @@ public final class MonogramController {
         try { store.retractionTarget(id,peer,self); return true; } catch(IllegalArgumentException unavailable) { return false; }
     }
     public void retractMessages(ArrayList<Integer> ids,long peer,Consumer<String> completed) {
-        final long owner=accountEpoch; final ArrayList<Integer> selection=new ArrayList<>(ids);
+        final long owner=accountEpoch; final ArrayList<Integer> selection=new ArrayList<>(new java.util.LinkedHashSet<>(ids));
         AndroidUtilities.runOnUIThread(() -> {
             org.telegram.ui.ActionBar.BaseFragment fragment=org.telegram.ui.LaunchActivity.getSafeLastFragment();
             if(owner==accountEpoch && fragment!=null && fragment.getCurrentAccount()==account && org.telegram.ui.Components.BulletinFactory.canShowBulletin(fragment))
@@ -2774,6 +2778,8 @@ public final class MonogramController {
         });
         sendWorker.execute(() -> {
             int sent=0; String error=null;
+            java.util.LinkedHashSet<Integer> confirmed=new java.util.LinkedHashSet<>();
+            long published=System.nanoTime();
             try {
                 if(owner!=accountEpoch) throw new IllegalStateException("Account changed");
                 XmppSession expected=session(); String jid=store.jid(peer);
@@ -2797,21 +2803,32 @@ public final class MonogramController {
                         expected.sendRetraction(jid,request,target.encryption);
                     }
                     sent++;
-                    worker.execute(() -> {
-                        if(owner!=accountEpoch) return;
-                        store.deleteMessages(java.util.Collections.singleton(target.id));
-                        FileTransfer.Job job=fileJobs.remove(target.id); if(job!=null) job.cancel(); automaticJobs.remove(target.id);
-                        TL_update.TL_updateDeleteMessages deletion=new TL_update.TL_updateDeleteMessages(); deletion.messages.add(target.id);
-                        ArrayList<TLRPC.Update> updates=new ArrayList<>(); updates.add(deletion); publishCorrections(peer,updates);
-                        refreshReplies(peer,java.util.Collections.singleton(target.id));
-                    });
+                    confirmed.add(target.id);
+                    if(confirmed.size()>=32 || System.nanoTime()-published>=java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(100)) {
+                        publishRetractionBatch(owner,peer,confirmed);confirmed.clear();published=System.nanoTime();
+                    }
                 }
             } catch(Exception failed) {
                 error=(sent==0 ? "Retraction could not be completed. " : "Sent "+sent+" retraction requests before an error. ")
                         +com.negzero.monogram.xmpp.XmppRequestException.describe(failed);
             }
+            // Preserve successful sends even if a later request failed or the session changed.
+            if(!confirmed.isEmpty()) publishRetractionBatch(owner,peer,confirmed);
             final String result=error;
             worker.execute(() -> AndroidUtilities.runOnUIThread(() -> { if(accountEpoch==owner) completed.accept(result); }));
+        });
+    }
+    private void publishRetractionBatch(long owner,long peer,java.util.Set<Integer> confirmed) {
+        final java.util.Set<Integer> removed=java.util.Collections.unmodifiableSet(new java.util.LinkedHashSet<>(confirmed));
+        worker.execute(() -> {
+            if(owner!=accountEpoch) return;
+            store.deleteMessages(removed);
+            for(int id:removed) {
+                FileTransfer.Job job=fileJobs.remove(id);if(job!=null) job.cancel();automaticJobs.remove(id);
+            }
+            TL_update.TL_updateDeleteMessages deletion=new TL_update.TL_updateDeleteMessages();deletion.messages.addAll(removed);
+            ArrayList<TLRPC.Update> updates=new ArrayList<>();updates.add(deletion);publishCorrections(peer,updates);
+            refreshReplies(peer,removed);
         });
     }
     private void applyRetractions(long peer) {
@@ -3506,7 +3523,11 @@ public final class MonogramController {
                             if(owner!=accountEpoch) return;
                             ArrayList<MessageObject> objects = new ArrayList<>(); objects.add(new MessageObject(account, updated, true, true));
                             NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.replaceMessagesObjects, updated.dialog_id, objects);
-                            for(String alias:completedNames) NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.fileLoaded, alias, path);
+                            for(String alias:completedNames) {
+                                NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.fileLoaded, alias, path);
+                                // The notification updates progress; ImageLoader must also resume its waiting decoders.
+                                org.telegram.messenger.ImageLoader.getInstance().onVerifiedLocalFileLoaded(account,alias,path,objects.get(0).getMediaType());
+                            }
                         });
                     } catch (Exception e) { downloadError(name, object, job, e, automatic,owner); }
                     finally {

@@ -8731,7 +8731,11 @@ public class MessagesStorage extends BaseController {
                                 if(message==null) throw new IllegalStateException("Invalid draft reference data");
                                 message.readAttachPath(data,getUserConfig().clientUserId);
                                 if(message.attachPath!=null) references.add(message.attachPath);
-                                if(message.params!=null) references.addAll(message.params.values());
+                                if(message.params!=null) {
+                                    references.addAll(message.params.values());
+                                    String owner=message.params.get(org.telegram.messenger.xmpp.MonogramMediaDrafts.OWNER),batch=message.params.get(org.telegram.messenger.xmpp.MonogramMediaDrafts.BATCH),item=message.params.get(org.telegram.messenger.xmpp.MonogramMediaDrafts.ITEM);
+                                    if(message.out && owner!=null && batch!=null && item!=null) references.add(org.telegram.messenger.xmpp.MonogramMediaDrafts.handoffReference(owner,batch,item));
+                                }
                             } finally { data.reuse(); }
                         }
                     } finally { if(cursor!=null) cursor.dispose(); }

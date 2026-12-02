@@ -125,7 +125,11 @@ public final class XmppRoomMessage {
             if (extension instanceof StanzaIdElement && room.toString().equals(((StanzaIdElement)extension).getBy()))
                 ids.put("archive",((StanzaIdElement)extension).getId());
         }
-        if(archiveId!=null) ids.put("mam",archiveId);
+        if(archiveId!=null) {
+            ids.put("mam",archiveId);
+            // XEP-0313 permits room archive results without an embedded XEP-0359 stanza-id.
+            ids.putIfAbsent("archive",archiveId);
+        }
         if (ids.isEmpty()) ids.put("local",encrypted || reactions!=null ? XmppMessage.opaqueId(wire) : UUID.randomUUID().toString());
         boolean displayStickerHint = StickerHint.from(wire, protocol==XmppMessage.Encryption.LEGACY_OMEMO, readable, attachment);
         return new XmppRoomMessage(room,wire.getFrom().toString(),body,ids,outgoing,encrypted,readable,

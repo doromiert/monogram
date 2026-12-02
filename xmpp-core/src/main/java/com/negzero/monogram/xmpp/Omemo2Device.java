@@ -165,6 +165,14 @@ public final class Omemo2Device {
     }
     void session(Omemo2Records tx, String peer, int device, Omemo2Bundle bundle) throws Exception {
         address(peer,device);
+        if (bundle == null) {
+            byte[] key=tx.load(SESSION_IDENTITY,peer,device);
+            if(key==null || !Arrays.equals(key,tx.load(SEEN,peer,device))
+                    || !Arrays.equals(key,tx.load(TRUSTED,peer,device)) || index(rejected(tx,peer,device),key)>=0
+                    || tx.load(SESSION,peer,device)==null)
+                throw new OmemoSendException(OmemoSendException.Reason.DEVICE_FAILURE);
+            return;
+        }
         if (!Arrays.equals(tx.load(TRUSTED,peer,device),bundle.identity())) throw new OmemoSendException(OmemoSendException.Reason.TRUST_REQUIRED);
         if (tx.load(SESSION,peer,device) != null) return;
         long[] keys = bundle.preKeys(); long key = keys[random.nextInt(keys.length)];
@@ -174,7 +182,37 @@ public final class Omemo2Device {
         peer = JidCreate.entityBareFrom(peer).toString(); if (devices.size() > 500) throw Omemo2Bundle.invalid();
         ByteBuffer bytes = ByteBuffer.allocate(devices.size()*4);
         for (int device : new java.util.TreeSet<>(devices)) { if (device <= 0) throw Omemo2Bundle.invalid(); bytes.putInt(device); }
-        try (Omemo2Records tx = records.begin()) { tx.save(DEVICES,peer,0,bytes.array().length == 0 ? null : bytes.array()); tx.commit(); }
+        byte[] known=ByteBuffer.allocate(bytes.capacity()+4).putInt(1).put(bytes.array()).array();
+        try (Omemo2Records tx = records.begin()) {
+            if(!Arrays.equals(known,tx.load(DEVICES,peer,1))) {
+                tx.save(DEVICES,peer,0,bytes.array().length == 0 ? null : bytes.array());
+                tx.save(DEVICES,peer,1,known);tx.commit();
+            }
+        }
+    }
+    Set<Integer> knownDevices(String peer) throws Exception {
+        peer=JidCreate.entityBareFrom(peer).toString();
+        try(Omemo2Records tx=records.begin()) {
+            byte[] bytes=tx.load(DEVICES,peer,1);
+            if(bytes==null) {
+                bytes=tx.load(DEVICES,peer,0);
+                if(bytes==null)return null;
+                bytes=ByteBuffer.allocate(bytes.length+4).putInt(1).put(bytes).array();
+            }
+            if(bytes.length<4 || bytes.length>2004 || bytes.length%4!=0)throw incomplete();
+            ByteBuffer input=ByteBuffer.wrap(bytes);if(input.getInt()!=1)throw incomplete();
+            Set<Integer> ids=new java.util.TreeSet<>();
+            while(input.hasRemaining()){int id=input.getInt();if(id<=0 || !ids.add(id))throw incomplete();}
+            return ids;
+        }
+    }
+    boolean trustedSession(String peer,int device) throws Exception {
+        try(Omemo2Records tx=records.begin()) {
+            byte[] key=tx.load(SESSION_IDENTITY,peer,device);
+            return key!=null && key.length==32 && Arrays.equals(key,tx.load(SEEN,peer,device))
+                && Arrays.equals(key,tx.load(TRUSTED,peer,device)) && index(rejected(tx,peer,device),key)<0
+                && tx.load(SESSION,peer,device)!=null;
+        }
     }
     public Set<Integer> devices(String peer) throws Exception {
         peer = JidCreate.entityBareFrom(peer).toString();

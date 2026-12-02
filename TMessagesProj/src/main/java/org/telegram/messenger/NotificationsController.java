@@ -494,6 +494,7 @@ public class NotificationsController extends BaseController implements Notificat
     }
 
     protected void forceShowPopupForReply() {
+        if (org.telegram.messenger.xmpp.MonogramDialogState.local(currentAccount)) return;
         notificationsQueue.postRunnable(() -> {
             ArrayList<MessageObject> popupArray = new ArrayList<>();
             for (int a = 0; a < pushMessages.size(); a++) {
@@ -943,6 +944,7 @@ public class NotificationsController extends BaseController implements Notificat
     }
 
     private int addToPopupMessages(ArrayList<MessageObject> popupArrayAdd, MessageObject messageObject, long dialogId, boolean isChannel, SharedPreferences preferences) {
+        if (org.telegram.messenger.xmpp.MonogramDialogState.local(currentAccount)) return 0;
         if (messageObject.isStoryReactionPush) return 0;
         int popup = 0;
         if (!DialogObject.isEncryptedDialog(dialogId)) {
@@ -4810,7 +4812,8 @@ public class NotificationsController extends BaseController implements Notificat
                 }
             }
 
-            if (!hasCallback && Build.VERSION.SDK_INT < 24 && SharedConfig.passcodeHash.length() == 0 && hasMessagesToReply()) {
+            if (!hasCallback && Build.VERSION.SDK_INT < 24 && SharedConfig.passcodeHash.length() == 0 && hasMessagesToReply()
+                    && !org.telegram.messenger.xmpp.MonogramDialogState.local(currentAccount)) {
                 Intent replyIntent = new Intent(ApplicationLoader.applicationContext, PopupReplyReceiver.class);
                 replyIntent.putExtra("currentAccount", currentAccount);
                 if (Build.VERSION.SDK_INT <= 19) {

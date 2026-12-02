@@ -68,9 +68,28 @@ public final class XmppOmemo2 implements AutoCloseable {
                 // Serialize refreshes so an older in-flight IQ cannot overwrite a newer PEP update.
                 synchronized (XmppOmemo2.this) {
                     if (closed || !ready) return;
-                    bundles.keySet().removeIf(key -> key.startsWith(from.toString()+"\n"));
-                    if (from.toString().equals(device.jid)) announceOwnDevice();
-                    else fetchDevices(from.toString());
+                    String peer=bare(from.toString());
+                    bundles.keySet().removeIf(key -> key.startsWith(peer+"\n"));
+                    if(DEVICES_NODE.equals(node)) {
+                        NodeExtension update=event.getEvent();Set<Integer> ids=null;
+                        if(update instanceof ItemsExtension) {
+                            List<? extends NamedElement> items=((ItemsExtension)update).getItems();
+                            if(items.size()==1 && items.get(0) instanceof PayloadItem) {
+                                PayloadItem<?> item=(PayloadItem<?>)items.get(0);
+                                if("current".equals(item.getId()) && item.getPayload()!=null) {
+                                    StandardExtensionElement value=StandardExtensionElementProvider.INSTANCE.parse(PacketParserUtils.getParserFor(item.getPayload().toXML().toString()));
+                                    ids=Omemo2DeviceList.ids(value);
+                                }
+                            } else if(items.size()==1 && items.get(0) instanceof RetractItem && "current".equals(((RetractItem)items.get(0)).getId())) ids=java.util.Collections.emptySet();
+                        } else if(event.getEventType()==EventElementType.delete || event.getEventType()==EventElementType.purge) ids=java.util.Collections.emptySet();
+                        if(ids!=null) {
+                            device.devices(peer,ids);lists.put(peer,new HashSet<>(ids));
+                            if(peer.equals(device.jid) && !ids.contains(device.id)) {
+                                try { watches.execute(() -> {try { synchronized(XmppOmemo2.this){if(ready())announceOwnDevice();} }catch(Exception failure){lastError=failure;} }); }
+                                catch(java.util.concurrent.RejectedExecutionException stopped) { }
+                            }
+                        }
+                    }
                     changed.accept(from.toString());
                 }
             } catch (Exception error) { lastError = error; }
@@ -113,13 +132,18 @@ public final class XmppOmemo2 implements AutoCloseable {
         }
         return found;
     }
-    private synchronized Map<Integer,Omemo2Bundle> targets(String peer,boolean optionalOwnCopy) throws Exception {
-        Set<Integer> ids = fresh(peer+"\n"+DEVICES_NODE) ? lists.get(peer) : null;
-        if (ids == null) ids = fetchDevices(peer);
+    private synchronized Map<Integer,Omemo2Bundle> targets(String peer,boolean optionalOwnCopy,boolean force) throws Exception {
+        Set<Integer> ids = force ? null : lists.get(peer);
+        if(ids==null && !force)ids=device.knownDevices(peer);
+        if(ids==null)ids=fetchDevices(peer);
+        watch(peer,DEVICES_NODE);watch(peer,BUNDLES_NODE);
         Map<Integer,Omemo2Bundle> result = new LinkedHashMap<>();
         for (int id : new java.util.TreeSet<>(ids)) if (!peer.equals(device.jid) || id != device.id) {
             try {
-                Omemo2Bundle found=bundle(peer,id,false);
+                byte[] seen=device.seen(peer,id);
+                if(!force && seen!=null && device.trust(peer,id,seen)==Omemo2Device.Trust.REJECTED)continue;
+                if(!force && device.trustedSession(peer,id)) {result.put(id,null);continue;}
+                Omemo2Bundle found=bundle(peer,id,force);
                 Omemo2Device.Trust trust=device.trust(peer,id,found.identity());
                 if(trust==Omemo2Device.Trust.TRUSTED)result.put(id,found);
                 else if(trust==Omemo2Device.Trust.UNDECIDED)throw new OmemoSendException(peer.equals(device.jid)
@@ -247,12 +271,19 @@ public final class XmppOmemo2 implements AutoCloseable {
         device.devices(device.jid,ids);lists.put(device.jid,new HashSet<>(ids));refreshed.put(device.jid+"\n"+DEVICES_NODE,System.nanoTime());
     }
     private void requireReady() { if (!ready()) throw new IllegalStateException("OMEMO2 is not initialized"); }
-    public Message encrypt(Message plaintext) throws Exception {
+    public synchronized Message encrypt(Message plaintext) throws Exception {
+        try {return encrypt(plaintext,false);}
+        catch(Omemo2Native.Failure failed) {
+            // Records rolled back and no stanza was sent. Refresh once, preserving trust and ratchets.
+            try{return encrypt(plaintext,true);}catch(Exception retry){retry.addSuppressed(failed);throw retry;}
+        }
+    }
+    private Message encrypt(Message plaintext,boolean force) throws Exception {
         requireReady(); Omemo2Payload.direct(plaintext);
         if (!plaintext.getFrom().asBareJid().toString().equals(device.jid)) throw Omemo2Bundle.invalid();
         String peer = plaintext.getTo().asBareJid().toString();
         Map<String,Map<Integer,Omemo2Bundle>> recipients = new LinkedHashMap<>();
-        recipients.put(peer,targets(peer,false)); if (!peer.equals(device.jid)) recipients.put(device.jid,targets(device.jid,true));
+        recipients.put(peer,targets(peer,false,force)); if (!peer.equals(device.jid)) recipients.put(device.jid,targets(device.jid,true,force));
         if (recipients.get(peer).isEmpty() && !peer.equals(device.jid)) throw new OmemoSendException(OmemoSendException.Reason.NO_DEVICES);
         int count = recipients.values().stream().mapToInt(Map::size).sum(); if (count == 0 || count > 1000) throw Omemo2Bundle.invalid();
         byte[] envelope = Omemo2Payload.envelope(plaintext,random);

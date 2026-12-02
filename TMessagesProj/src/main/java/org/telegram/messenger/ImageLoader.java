@@ -3746,14 +3746,26 @@ public class ImageLoader {
         });
     }
 
+    /** Resume pending decoders after an externally downloaded file has been verified and committed. */
+    public void onVerifiedLocalFileLoaded(int account, String location, File finalFile, int mediaType) {
+        fileDidLoaded(location, finalFile, mediaType, account);
+    }
+
     private void fileDidLoaded(final String location, final File finalFile, final int mediaType) {
+        fileDidLoaded(location, finalFile, mediaType, -1);
+    }
+
+    private void fileDidLoaded(final String location, final File finalFile, final int mediaType, final int expectedAccount) {
         imageLoadQueue.postRunnable(() -> {
+            CacheImage img = imageLoadingByUrl.get(location);
+            if (expectedAccount >= 0 && (img == null || img.currentAccount != expectedAccount)) {
+                return;
+            }
             ThumbGenerateInfo info = waitingForQualityThumb.get(location);
             if (info != null && info.parentDocument != null) {
                 generateThumb(mediaType, finalFile, info);
                 waitingForQualityThumb.remove(location);
             }
-            CacheImage img = imageLoadingByUrl.get(location);
             if (img == null) {
                 return;
             }

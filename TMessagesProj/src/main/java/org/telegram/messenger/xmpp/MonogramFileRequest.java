@@ -13,6 +13,14 @@ public final class MonogramFileRequest extends TLObject {
     public final int localId;
     public final boolean supported;
     public final com.negzero.monogram.xmpp.FileTransfer.Job job = new com.negzero.monogram.xmpp.FileTransfer.Job();
+    /** Keep the native pending cell identical to its eventual captioned media message. */
+    public static void prepareCaption(TLRPC.Message message, String caption) {
+        message.message = caption == null ? "" : caption;
+        if (message.params == null) message.params = new java.util.HashMap<>();
+        message.params.put("monogramCaption", message.message);
+        if (message.entities.isEmpty()) message.flags &= ~TLRPC.MESSAGE_FLAG_HAS_ENTITIES;
+        else message.flags |= TLRPC.MESSAGE_FLAG_HAS_ENTITIES;
+    }
     /** Native sending cells otherwise interpret missing progress as an already completed upload. */
     public static long prepareProgress(TLRPC.Message message, File source) {
         if(message.attachPath==null || message.attachPath.isEmpty()) return 0;

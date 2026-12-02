@@ -361,6 +361,12 @@ public class ImageReceiver implements NotificationCenter.NotificationCenterDeleg
 
     public int animatedFileDrawableRepeatMaxCount;
 
+    static boolean localDocumentChanged(ImageLocation previous, ImageLocation next) {
+        return next != null && next.document != null && !android.text.TextUtils.isEmpty(next.document.localPath)
+                && (previous == null || previous.document == null
+                || !android.text.TextUtils.equals(previous.document.localPath, next.document.localPath));
+    }
+
     public ImageReceiver() {
         this(null);
     }
@@ -710,7 +716,9 @@ public class ImageReceiver implements NotificationCenter.NotificationCenterDeleg
             if (delegate != null) {
                 delegate.didSetImage(this, currentImageDrawable != null || currentThumbDrawable != null || staticThumbDrawable != null || currentMediaDrawable != null, currentImageDrawable == null && currentMediaDrawable == null, false);
             }
-            if (!canceledLoading) {
+            // A completed XMPP sticker download keeps its ID but gains a local source.
+            if (!canceledLoading && !localDocumentChanged(currentImageLocation, imageLocation)
+                    && !localDocumentChanged(currentMediaLocation, mediaLocation)) {
                 return;
             }
         }

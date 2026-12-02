@@ -59,10 +59,10 @@ final class MonogramRetractions {
             while(events.moveToNext()) {
                 String actor=events.getString(0),reference=events.getString(1); boolean legacy=events.getInt(2)!=0;
                 String kind=legacy ? "origin" : peer<0 ? "archive" : "stanza";
-                String predicate=peer>0 && !legacy || peer<0 && legacy ? "substr(i.value,instr(i.value,char(10))+1)=?" : "i.value=?";
+                boolean scoped=peer>0 && !legacy || peer<0 && legacy;
                 int target=0; boolean ambiguous=false;
-                try(Cursor matches=db.rawQuery("SELECT DISTINCT i.message FROM message_ids i JOIN messages m ON m.id=i.message WHERE i.peer=? AND i.kind=? AND "+predicate
-                        +" AND NOT EXISTS(SELECT 1 FROM corrections c WHERE c.message=m.id) AND NOT EXISTS(SELECT 1 FROM reaction_sources r WHERE r.message=m.id)",new String[]{Long.toString(peer),kind,reference})) {
+                try(Cursor matches=db.rawQuery("SELECT DISTINCT i.message FROM ("+referenceSql(kind,scoped)+") i JOIN messages m ON m.id=i.message WHERE "
+                        +"NOT EXISTS(SELECT 1 FROM corrections c WHERE c.message=m.id) AND NOT EXISTS(SELECT 1 FROM reaction_sources r WHERE r.message=m.id)",referenceArgs(peer,kind,reference,scoped))) {
                     while(matches.moveToNext()) {
                         int candidate=matches.getInt(0);
                         if(peer>0 && !directAuthor(candidate,actor)) continue;
@@ -130,11 +130,20 @@ final class MonogramRetractions {
             return new Target(id,peer,current,legacy,sender,stable,c.getString(1),XmppMessage.Encryption.values()[c.getInt(0)]);
         }
     }
+    private static String referenceSql(String kind,boolean scoped) {
+        if(scoped && "stanza".equals(kind))
+            return "SELECT message FROM message_ids WHERE peer=? AND kind=? AND value=? UNION SELECT message FROM message_ids WHERE peer=? AND kind=? AND reply_id=?";
+        return "SELECT message FROM message_ids WHERE peer=? AND kind=? AND "+(scoped ? "substr(value,instr(value,char(10))+1)" : "value")+"=?";
+    }
+    private static String[] referenceArgs(long peer,String kind,String reference,boolean scoped) {
+        String p=Long.toString(peer);
+        return scoped && "stanza".equals(kind) ? new String[]{p,kind,reference,p,kind,reference} : new String[]{p,kind,reference};
+    }
     private void unique(long peer,String kind,String reference,boolean scoped,String own) {
-        String value=scoped ? "substr(i.value,instr(i.value,char(10))+1)" : "i.value";
-        String author=peer>0 ? " AND (CASE WHEN instr(s.sender,'/')>0 THEN substr(s.sender,1,instr(s.sender,'/')-1) ELSE s.sender END)=?" : "";
-        String[] args=peer>0 ? new String[]{Long.toString(peer),kind,reference,own} : new String[]{Long.toString(peer),kind,reference};
-        try(Cursor c=store.getReadableDatabase().rawQuery("SELECT count(DISTINCT i.message) FROM message_ids i LEFT JOIN message_senders s ON s.message=i.message WHERE i.peer=? AND i.kind=? AND "+value+"=?"+author,args)) {
+        String author=peer>0 ? " WHERE (CASE WHEN instr(s.sender,'/')>0 THEN substr(s.sender,1,instr(s.sender,'/')-1) ELSE s.sender END)=?" : "";
+        ArrayList<String> args=new ArrayList<>(Arrays.asList(referenceArgs(peer,kind,reference,scoped)));
+        if(peer>0)args.add(own);
+        try(Cursor c=store.getReadableDatabase().rawQuery("SELECT count(DISTINCT i.message) FROM ("+referenceSql(kind,scoped)+") i LEFT JOIN message_senders s ON s.message=i.message"+author,args.toArray(new String[0]))) {
             if(!c.moveToFirst() || c.getInt(0)!=1) throw new IllegalArgumentException("Original message reference is ambiguous");
         }
     }

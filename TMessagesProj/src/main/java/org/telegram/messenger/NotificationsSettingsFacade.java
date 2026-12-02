@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.messenger.xmpp.MonogramDialogState;
 import org.telegram.ui.NotificationsSoundActivity;
 
 public class NotificationsSettingsFacade {
@@ -117,6 +118,21 @@ public class NotificationsSettingsFacade {
 
     public void applyDialogNotificationsSettings(long dialogId, long topicId, TLRPC.PeerNotifySettings notify_settings) {
         if (notify_settings == null) {
+            return;
+        }
+        if (MonogramDialogState.local(currentAccount)) {
+            // These are synthetic XMPP fields, not authoritative server settings. Read
+            // the latest local choice on the UI thread, without queuing a preference
+            // write that could undo a mute/unmute made while this response was pending.
+            AndroidUtilities.runOnUIThread(() -> {
+                restoreLocalNotificationSettings(dialogId, topicId, notify_settings);
+                if (topicId == 0) {
+                    TLRPC.Dialog dialog = MessagesController.getInstance(currentAccount).dialogs_dict.get(dialogId);
+                    if (dialog != null) {
+                        dialog.notify_settings = notify_settings;
+                    }
+                }
+            });
             return;
         }
         Utilities.globalQueue.postRunnable(() -> {
@@ -290,6 +306,11 @@ public class NotificationsSettingsFacade {
     public void setSettingsForDialog(SharedPreferences.Editor editor, TLRPC.Dialog dialog, TLRPC.PeerNotifySettings notify_settings) {
         long dialogId = MessageObject.getPeerId(dialog.peer);
         restoreLocalNotificationSettings(dialogId, 0, dialog.notify_settings);
+        if (MonogramDialogState.local(currentAccount)) {
+            // Project local settings into the dialog; never copy this snapshot back
+            // through an editor which the caller may commit after a newer user choice.
+            return;
+        }
 
         if ((dialog.notify_settings.flags & 2) != 0) {
             editor.putBoolean(PROPERTY_SILENT + dialogId, dialog.notify_settings.silent);

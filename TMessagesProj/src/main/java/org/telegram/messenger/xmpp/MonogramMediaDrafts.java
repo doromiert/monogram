@@ -20,6 +20,7 @@ import org.telegram.tgnet.*;
 public final class MonogramMediaDrafts {
     private MonogramMediaDrafts() {}
     public static final String BATCH="monogram-draft-batch",ITEM="monogram-draft-item",OWNER="monogram-draft-owner";
+    public static String handoffReference(String owner,String batch,String item) { return "monogram-draft-handoff\n"+owner+"\n"+batch+"\n"+item; }
     private static final ExecutorService WRITER=Executors.newSingleThreadExecutor(),READER=Executors.newSingleThreadExecutor();
     private static final ConcurrentHashMap<String,JSONObject> latest=new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String,AtomicLong> revisions=new ConcurrentHashMap<>();
@@ -63,11 +64,26 @@ public final class MonogramMediaDrafts {
         public void pickerClosed() { pickerOpen=false;gcFence.incrementAndGet();collectCompleted(owner.account); }
         public void restore(Consumer<Restored> result) {
             READER.execute(() -> {
+                boolean sendingBatch=false;
+                try { JSONObject state=load(owner);sendingBatch=state!=null && !state.optString("batch").isEmpty(); }
+                catch(Exception unavailable) { /* The normal restore reports unreadable metadata. */ }
+                if(sendingBatch) MessagesStorage.getInstance(owner.account).getMonogramDraftReferences(references -> restoreAfterHandoff(result,references==null ? Collections.emptySet() : references));
+                else restoreAfterHandoff(result,Collections.emptySet());
+            });
+        }
+        private void restoreAfterHandoff(Consumer<Restored> result,Set<String> references) {
+            // Finish earlier native outbox writes and their draft acknowledgements before restoring.
+            MessagesStorage.getInstance(owner.account).getStorageQueue().postRunnable(() -> WRITER.execute(() -> READER.execute(() -> {
+                final long version=revision(owner).get();
                 Restored restored=new Restored();JSONArray unavailable=new JSONArray();
                 try {
                     JSONObject state=load(owner);if(state==null) return;
                     checkOwner(owner,state);restored.kind=state.optString("kind","photo");restored.caption=state.optString("caption");restored.above=state.optBoolean("above");restored.entities=readEntities(state.optString("entities"));
                     Set<String> accepted=strings(state.optJSONArray("accepted"));JSONArray entries=state.getJSONArray("photos");
+                    for(int i=0;i<entries.length();i++) {
+                        String item=entries.getJSONObject(i).optString("item");
+                        if(!item.isEmpty() && references.contains(handoffReference(owner.key,state.optString("batch"),item))) accepted.add(item);
+                    }
                     for(int i=0;i<entries.length();i++) { JSONObject entry=entries.getJSONObject(i);
                         if(entry.optString("selection").equals("caption")) { if(accepted.contains(entry.optString("item"))) restored.caption="";continue; }
                         if(accepted.contains(entry.optString("item"))) continue;
@@ -82,8 +98,11 @@ public final class MonogramMediaDrafts {
                     }
                     if(restored.photos.isEmpty() && restored.files.isEmpty() && restored.audios.isEmpty() && restored.contacts.isEmpty() && restored.forwards.isEmpty() && entries.length()>0 && !state.optBoolean("separateCaption")) restored.caption="";
                 } catch(Exception invalid) { restored.missing++; }
-                finally { AndroidUtilities.runOnUIThread(() -> { if(active()) { missingEntries=unavailable;kind=restored.kind;result.accept(restored); } }); }
-            });
+                finally { AndroidUtilities.runOnUIThread(() -> { if(active()) {
+                    if(version!=revision(owner).get()) { restore(result);return; }
+                    missingEntries=unavailable;kind=restored.kind;result.accept(restored);
+                } }); }
+            })));
         }
         public void save(Map<Object,Object> photos,List<Object> order,CharSequence caption,boolean above,boolean beginSend) {
             synchronized(gcFence) { saveLocked(photos,order,caption,above,beginSend); }
@@ -227,10 +246,26 @@ public final class MonogramMediaDrafts {
     public static void accepted(int account,TLRPC.Message message) {
         if(message.params==null || !message.params.containsKey(BATCH) || !message.params.containsKey(ITEM)) return;
         Owner owner=Owner.current(account,message.dialog_id);if(owner==null || !owner.key.equals(message.params.get(OWNER))) return;
-        final String batch=message.params.get(BATCH),item=message.params.get(ITEM);final int id=message.id;
-        MessagesStorage.getInstance(account).getMonogramOutbox(message.dialog_id,rows -> {
+        final String batch=message.params.get(BATCH),item=message.params.get(ITEM);final int id=message.id;final long randomId=message.random_id;
+        MessagesStorage storage=MessagesStorage.getInstance(account);
+        storage.getStorageQueue().postRunnable(() -> {
             boolean durable=false;
-            for(TLRPC.Message row:rows) if(row.id==id && row.params!=null && batch.equals(row.params.get(BATCH)) && item.equals(row.params.get(ITEM))) { durable=true;break; }
+            org.telegram.SQLite.SQLiteCursor cursor=null;
+            try {
+                // A stored send may already be complete; the pending-only outbox cannot prove handoff.
+                cursor=storage.getDatabase().queryFinalized("SELECT data FROM messages_v2 WHERE uid=? AND out=1 AND mid IN (?, (SELECT mid FROM randoms_v2 WHERE uid=? AND random_id=? LIMIT 1))",owner.dialog,id,owner.dialog,randomId);
+                while(cursor.next()) {
+                    NativeByteBuffer data=cursor.byteBufferValue(0);if(data==null) continue;
+                    try {
+                        TLRPC.Message row=TLRPC.Message.TLdeserialize(data,data.readInt32(false),false);
+                        if(row==null) continue;
+                        row.readAttachPath(data,UserConfig.getInstance(account).getClientUserId());
+                        if(row.params!=null && owner.key.equals(row.params.get(OWNER)) && batch.equals(row.params.get(BATCH)) && item.equals(row.params.get(ITEM))) { durable=true;break; }
+                    } finally { data.reuse(); }
+                }
+            } catch(Exception unavailable) {
+                if(BuildVars.LOGS_ENABLED) FileLog.e("Media draft handoff: "+unavailable.getClass().getSimpleName());
+            } finally { if(cursor!=null) cursor.dispose(); }
             if(!durable || !owner.current()) return;
             WRITER.execute(() -> {
                 synchronized(revision(owner)) { try {
