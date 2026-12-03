@@ -50,6 +50,14 @@ public final class MonogramController {
     private volatile BookmarkSync bookmarkSync;
     private volatile String bookmarkStatus="Room bookmarks have not synced yet.";
     private final ExecutorService roomWorker = Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.ConcurrentHashMap<Long,PendingRoomRejoin> pendingRoomRejoins=new java.util.concurrent.ConcurrentHashMap<>();
+    private static final class PendingRoomRejoin {
+        final long peer,owner,epoch; final XmppSession session;
+        int attempts; long retryAt;
+        PendingRoomRejoin(long peer,long owner,long epoch,XmppSession session) {
+            this.peer=peer;this.owner=owner;this.epoch=epoch;this.session=session;
+        }
+    }
     private final ExecutorService cacheWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService archiveWorker = Executors.newSingleThreadExecutor();
     private final int account;
@@ -611,7 +619,7 @@ public final class MonogramController {
     private void connect(Account details, String password,MonogramLoginAttempt attempt) throws Exception {
         verifiedRoomTrustMembers.clear();
         if (session != null) { MonogramCallService.unbind(account,session);session.close(); session = null; }
-        joinedRooms.clear();pendingRecoveryRooms.clear();bookmarkSync=null;pendingProfileUsers.clear();visibleHistory.clear();calendarHistory.clear();calendarWindows.clear();
+        joinedRooms.clear();pendingRoomRejoins.clear();pendingRecoveryRooms.clear();bookmarkSync=null;pendingProfileUsers.clear();visibleHistory.clear();calendarHistory.clear();calendarWindows.clear();
         final long epoch = ++sessionEpoch, owner=accountEpoch;
         autoAttempted.clear();
         state(ConnectionsManager.ConnectionStateConnecting);
@@ -825,7 +833,7 @@ public final class MonogramController {
                         worker.execute(() -> {
                             if (sessionEpoch != epoch || session == null) return;
                             preferences.edit().putString("last-disconnect-"+details.jid,new java.util.Date()+" · "+(error==null ? "Connection closed" : com.negzero.monogram.xmpp.XmppRequestException.describe(error))).apply();
-                            cancelSearchLoads(archiveSync);archiveSync = null; joinedRooms.clear(); bookmarkSync=null;
+                            cancelSearchLoads(archiveSync);archiveSync = null; joinedRooms.clear(); pendingRoomRejoins.clear(); bookmarkSync=null;
                             AndroidUtilities.cancelRunOnUIThread(scheduledWake);
                             state(ConnectionsManager.ConnectionStateWaitingForNetwork); retryConnection();
                         });
@@ -919,6 +927,8 @@ public final class MonogramController {
         roomWorker.execute(() -> {
             try {expected.rooms.mix.refreshRoster();}catch(Exception unavailable){if(BuildVars.LOGS_ENABLED)FileLog.e("Monogram MIX roster: "+unavailable.getClass().getSimpleName());}
             for (long dialog:store.rooms()) {
+                // A queued send must not wait behind every unrelated room's join timeout.
+                for(PendingRoomRejoin retry:pendingRoomRejoins.values()) rejoinPendingRoom(retry);
                 if (session!=expected || sessionEpoch!=epoch || !expected.connection().isAuthenticated()) return;
                 try {
                     MonogramStore.Room room=store.room(dialog);
@@ -935,6 +945,68 @@ public final class MonogramController {
                 } catch(Exception failed) { if(BuildVars.LOGS_ENABLED) FileLog.e("Monogram room rejoin: "+failed.getClass().getSimpleName()); }
             }
         });
+    }
+    private void recoverPendingRoom(XmppSession expected,long peer,long owner) {
+        if(owner!=accountEpoch || expected!=session) return;
+        PendingRoomRejoin retry=new PendingRoomRejoin(peer,owner,sessionEpoch,expected);
+        PendingRoomRejoin previous=pendingRoomRejoins.putIfAbsent(peer,retry);
+        if(previous!=null) {
+            if(previous.session==expected && previous.owner==owner && previous.epoch==retry.epoch) return;
+            if(!pendingRoomRejoins.replace(peer,previous,retry)) return;
+        }
+        roomWorker.execute(() -> rejoinPendingRoom(retry));
+    }
+    private void rejoinPendingRoom(PendingRoomRejoin retry) {
+        if(pendingRoomRejoins.get(retry.peer)!=retry) return;
+        boolean pending=pendingSends.values().stream().anyMatch(send -> send.owner==retry.owner && sendingPeer(send.request)==retry.peer);
+        if(!pending || retry.owner!=accountEpoch || retry.epoch!=sessionEpoch || retry.session!=session || !retry.session.connection().isAuthenticated()) {
+            pendingRoomRejoins.remove(retry.peer,retry);return;
+        }
+        if(System.nanoTime()<retry.retryAt) return;
+        try {
+            MonogramStore.Room room=store.room(retry.peer);
+            if(!room.autojoin) throw new IllegalStateException("The room has been left. Join it before retrying this message.");
+            if(!retry.session.rooms.state(room.jid).joined) {
+                if(store.isMix(retry.peer)) retry.session.rooms.mix.refresh(room.jid);
+                else {
+                    String encrypted=preferences.getString("room-password-"+retry.peer,"");
+                    retry.session.rooms.join(room.jid,room.nickname,encrypted.isEmpty() ? null : vault.decrypt(encrypted));
+                }
+            }
+            if(retry.owner!=accountEpoch || retry.epoch!=sessionEpoch || retry.session!=session || pendingRoomRejoins.get(retry.peer)!=retry) {
+                pendingRoomRejoins.remove(retry.peer,retry);return;
+            }
+            if(!store.room(retry.peer).autojoin) throw new IllegalStateException("The room has been left. Join it before retrying this message.");
+            if(!retry.session.rooms.state(room.jid).joined) throw new IllegalStateException("The room has not rejoined. Retry the message after reconnecting.");
+            pendingRoomRejoins.remove(retry.peer,retry);flushPendingSends();
+        } catch(Exception failure) {
+            if(retry.owner!=accountEpoch || retry.epoch!=sessionEpoch || retry.session!=session || !retry.session.connection().isAuthenticated()) {
+                pendingRoomRejoins.remove(retry.peer,retry);return;
+            }
+            boolean desired;
+            try { desired=store.room(retry.peer).autojoin; } catch(IllegalArgumentException removed) { desired=false; }
+            if(desired && ++retry.attempts<3) {
+                long delay=3000L << (retry.attempts-1);
+                retry.retryAt=System.nanoTime()+java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(delay);
+                AndroidUtilities.runOnUIThread(() -> {
+                    if(pendingRoomRejoins.get(retry.peer)==retry) roomWorker.execute(() -> rejoinPendingRoom(retry));
+                },delay);
+                return;
+            }
+            if(!pendingRoomRejoins.remove(retry.peer,retry)) return;
+            // Only deferred requests may fail here; active/completed sends retain their delivery state.
+            for(PendingSend send:pendingSends.values()) {
+                if(send.owner!=retry.owner || sendingPeer(send.request)!=retry.peer || send.scheduled.get() || !pendingSends.remove(send.token,send)) continue;
+                recordMessageFailure(send.localId,"room-rejoin",failure,null);
+                if(send.request instanceof MonogramFileRequest) {
+                    MonogramFileRequest file=(MonogramFileRequest)send.request;
+                    finishUpload(file.localId,file.message.attachPath,file.job);
+                }
+                TLRPC.TL_error error=new TLRPC.TL_error();error.code=400;
+                error.text="MONOGRAM_XMPP_FAILED|Could not rejoin the room. Retry this message. "+roomError(failure);
+                Utilities.stageQueue.postRunnable(() -> { if(send.owner==accountEpoch) send.completed.run(null,error); });
+            }
+        }
     }
     private static final class BookmarkSync {
         final XmppSession session; final long epoch,owner;
@@ -2028,7 +2100,7 @@ public final class MonogramController {
             XmppSession current=session;if(current!=null) current.setDisplayedMarkersEnabled(false);
         }
         AndroidUtilities.runOnUIThread(ApplicationLoader::startPushService);
-        synchronized(profileLoads) { accountEpoch++;profileLoads.clear(); } pendingSends.clear(); verifiedRoomTrustMembers.clear(); queuedEncryption.clear(); queuedPinnedEncryption.clear(); queuedLocalIds.clear(); queuedCaptions.clear(); queuedXmrPolicies.clear(); queuedSecurityParams.clear(); outbox.clear(); chatCache.clear();
+        synchronized(profileLoads) { accountEpoch++;profileLoads.clear(); } pendingSends.clear(); pendingRoomRejoins.clear(); verifiedRoomTrustMembers.clear(); queuedEncryption.clear(); queuedPinnedEncryption.clear(); queuedLocalIds.clear(); queuedCaptions.clear(); queuedXmrPolicies.clear(); queuedSecurityParams.clear(); outbox.clear(); chatCache.clear();
         for(TranslationRequest translation:translationRequests.values()) translation.cancel();
         translationRequests.clear();
         try { MonogramTranslation.clearConfiguration(account); }
@@ -3980,7 +4052,8 @@ public final class MonogramController {
             }
             if(!ready) {
                 pending.scheduled.set(false);
-                if(preferences.contains("jid")) restore();
+                if(expected!=null && expected.connection().isAuthenticated() && peer<0) recoverPendingRoom(expected,peer,pending.owner);
+                else if(preferences.contains("jid")) restore();
                 return;
             }
             try { selectDailyEncryption(expected,peer,pending.owner); }
