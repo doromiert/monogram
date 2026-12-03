@@ -27,6 +27,7 @@ public final class MonogramLegacyOmemoService extends OmemoService<IdentityKeyPa
         void capacityChanged();
         void blocked(LegacyIncomingJournal.Context context,long revision);
         void failed(Exception error);
+        default void failed(Exception error,LegacyIncomingJournal.Context context) {failed(error);}
     }
     private static MonogramLegacyOmemoService instance;
     private final MonogramSignalStore records;
@@ -127,11 +128,11 @@ public final class MonogramLegacyOmemoService extends OmemoService<IdentityKeyPa
         try { result=receive(manager,registration.journal,context); }
         catch(LegacyIncomingJournal.FullException full) { registration.receiver.blocked(context,revision);return false; }
         catch(NoRawSessionException missing) {
-            registration.receiver.failed(missing);
+            registration.receiver.failed(missing,context);
             if(receivers.get(manager)==registration && OmemoConfiguration.getRepairBrokenSessionsWithPreKeyMessages()) repair(manager,missing.getDeviceWithoutSession());
             return true;
         }
-        catch(Exception failure) { registration.receiver.failed(failure);return true; }
+        catch(Exception failure) { registration.receiver.failed(failure,context);return true; }
         if(receivers.get(manager)!=registration) return true;
         if(result.token!=null) registration.receiver.received(result);
         return true;

@@ -37,10 +37,11 @@ public final class MonogramPqSecurityActivity extends MonogramSettingsActivity {
         for (int i = 0; i < fingerprint.length(); i += 8) { if (i > 0) text.append(i % 32 == 0 ? '\n' : ' '); text.append(fingerprint,i,Math.min(i + 8,fingerprint.length())); }
         return text.toString();
     }
-    private void load() {
+    private void load() {load(false);}
+    private void load(boolean force) {
         final int request = ++generation; busy = true; status = "Refreshing OMEMO2 fingerprints…"; refresh();
         worker.execute(() -> {
-            ArrayList<Entry> found = new ArrayList<>(); String own = null, message = null; boolean available = false;
+            ArrayList<Entry> found = new ArrayList<>(); String own = null, message = null; boolean available = false, complete=false;
             try {
                 MonogramController controller = MonogramController.get(currentAccount); XmppSession session = controller.session();
                 available = session.pqAvailable();
@@ -54,16 +55,18 @@ public final class MonogramPqSecurityActivity extends MonogramSettingsActivity {
                     contacts.add(account);
                     java.util.List<String> failures=new java.util.ArrayList<>();
                     for(String owner:contacts)try {
-                        for(PqOmemoDevice.Fingerprint key:pq.discover(owner,conversation))found.add(new Entry(owner,key));
+                        for(PqOmemoDevice.Fingerprint key:pq.discover(owner,conversation,force))found.add(new Entry(owner,key));
                     }catch(Exception failure){failures.add(owner+": "+com.negzero.monogram.xmpp.XmppRequestException.describe(failure));}
                     if(!failures.isEmpty())throw new java.io.IOException(String.join("\n",failures));
+                    complete=true;
                     message = found.isEmpty() ? "No other OMEMO2 devices found." : "Compare OMEMO2 fingerprints before trusting devices.";
                 } else message = "Enable OMEMO2 to publish a post-quantum hybrid identity and discover compatible devices.";
             } catch (Exception error) { message = com.negzero.monogram.xmpp.XmppRequestException.describe(error); }
-            final String fingerprint = own, result = message; final boolean ready = available;
+            final String fingerprint = own, result = message; final boolean ready = available, replace=complete;
             AndroidUtilities.runOnUIThread(() -> {
                 if (generation != request) return;
-                entries.clear(); entries.addAll(found); ownFingerprint = fingerprint; status = result; enabled = ready; busy = false; refresh();
+                if(replace)entries.clear();
+                for(Entry entry:found){entries.removeIf(old->old.owner.equals(entry.owner) && old.key.device==entry.key.device);entries.add(entry);} ownFingerprint = fingerprint; status = result; enabled = ready; busy = false; refresh();
             });
         });
     }
@@ -87,7 +90,7 @@ public final class MonogramPqSecurityActivity extends MonogramSettingsActivity {
     @Override protected void onClick(UItem item,View view,int position,float x,float y) {
         if (busy) return;
         if (item.id == 1) {
-            if (enabled) { load(); return; }
+            if (enabled) { load(true); return; }
             busy = true; status = "Enabling OMEMO2…"; refresh(); final int request = ++generation;
             MonogramController.get(currentAccount).enablePq(error -> {
                 if (request != generation) return; busy = false;

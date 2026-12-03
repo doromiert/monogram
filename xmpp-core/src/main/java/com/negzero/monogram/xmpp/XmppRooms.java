@@ -889,7 +889,7 @@ public final class XmppRooms implements AutoCloseable {
     private static final String DEVICE_SEPARATOR=" · device ";
     private static final class CachedUnavailable extends Exception { CachedUnavailable(String reason) { super(reason); } }
     private static final class Unavailable {
-        final Exception error;final String reason;long lastQueued;
+        final Exception error;final String reason;long lastQueued,lastAttempt;
         Unavailable(Exception error) { this.error=error;this.reason=unavailableReason(error); }
     }
     private static final class RecoveredBundle {
@@ -932,6 +932,11 @@ public final class XmppRooms implements AutoCloseable {
     private void changedUnavailable() {
         if(unavailableChanged==null || closed) return;Map<String,String> snapshot=new TreeMap<>();unavailable.forEach((key,value) -> snapshot.put(key,value.reason));
         try { unavailableChanged.accept(Collections.unmodifiableMap(snapshot)); }catch(RuntimeException ignored) { /* Disposable cache persistence must never fail a send. */ }
+    }
+    void keysRefreshed(String peer) {
+        synchronized(unavailableLock) {
+            for(String key:new ArrayList<>(unavailable.keySet()))if(key.equals(peer) || key.startsWith(peer+DEVICE_SEPARATOR))forgetUnavailable(key);
+        }
     }
     public void retryUnavailable() { synchronized(unavailableLock) { cancelRecovery();boolean changed=!unavailable.isEmpty();unavailable.clear();if(changed) changedUnavailable(); } }
     private void cancelRecovery() { synchronized(unavailableLock) { recoveryGeneration++;for(Future<?> future:new ArrayList<>(recovering.values())) future.cancel(true);recovering.clear();recoveryLookups.purge();recoveredBundles.clear();recoveredChars=0; } }
@@ -994,12 +999,13 @@ public final class XmppRooms implements AutoCloseable {
             for(Map.Entry<String,Unavailable> entry:candidates) {
                 String key=entry.getKey();Unavailable failure=entry.getValue();long generation=recoveryGeneration;
                 if(!recoveryCurrent(key,failure,generation,account) || recovering.containsKey(key)) continue;
+                if(failure.lastAttempt!=0 && System.nanoTime()-failure.lastAttempt<TimeUnit.HOURS.toNanos(1))continue;
                 RecoveredBundle ready=recoveredBundles.get(key);if(ready!=null && System.nanoTime()-ready.time<TimeUnit.MINUTES.toNanos(1)) continue;
                 FutureTask<Void> task=new FutureTask<Void>(() -> { recoverUnavailable(key,failure,generation,account);return null; }) {
                     @Override protected void done() { synchronized(unavailableLock) { if(recovering.get(key)==this) recovering.remove(key); } }
                 };
                 recovering.put(key,task);
-                try { recoveryLookups.execute(task);failure.lastQueued=++recoverySequence; }catch(RejectedExecutionException busy) { recovering.remove(key);task.cancel(false); }
+                try { recoveryLookups.execute(task);failure.lastQueued=++recoverySequence;failure.lastAttempt=System.nanoTime(); }catch(RejectedExecutionException busy) { recovering.remove(key);task.cancel(false); }
             }
         }
     }

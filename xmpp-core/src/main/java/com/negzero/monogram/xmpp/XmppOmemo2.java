@@ -45,6 +45,7 @@ public final class XmppOmemo2 implements AutoCloseable {
     private final PepListener listener;
     private volatile boolean ready, closed;
     private volatile Exception lastError;
+    private final Map<String,Object> metadataEpochs=new ConcurrentHashMap<>();
     public XmppOmemo2(XMPPConnection connection, Omemo2Device device, Consumer<String> changed) throws Exception {
         this(connection,device,changed,java.util.Collections.<Omemo2ReceiveOnly>emptyList());
     }
@@ -69,7 +70,8 @@ public final class XmppOmemo2 implements AutoCloseable {
                 synchronized (XmppOmemo2.this) {
                     if (closed || !ready) return;
                     String peer=bare(from.toString());
-                    bundles.keySet().removeIf(key -> key.startsWith(peer+"\n"));
+                    metadataEpochs.put(peer,new Object());
+                    refreshed.keySet().removeIf(key -> key.startsWith(peer+"\n"));
                     if(DEVICES_NODE.equals(node)) {
                         NodeExtension update=event.getEvent();Set<Integer> ids=null;
                         if(update instanceof ItemsExtension) {
@@ -118,10 +120,11 @@ public final class XmppOmemo2 implements AutoCloseable {
         return result;
     }
     /** UI discovery can retain good fingerprints; encryption still requires every non-blocked target. */
-    public synchronized Map<Integer,Omemo2Bundle> discoverFingerprints(String peer,Consumer<Map<Integer,Omemo2Bundle>> progress)throws Exception {
+    public Map<Integer,Omemo2Bundle> discoverFingerprints(String peer,Consumer<Map<Integer,Omemo2Bundle>> progress)throws Exception {return discoverFingerprints(peer,false,progress);}
+    public Map<Integer,Omemo2Bundle> discoverFingerprints(String peer,boolean force,Consumer<Map<Integer,Omemo2Bundle>> progress)throws Exception {
         peer=bare(peer);Map<Integer,Omemo2Bundle> found=new LinkedHashMap<>();List<String> failures=new java.util.ArrayList<>();
-        for(int id:new java.util.TreeSet<>(fetchDevices(peer)))if(!peer.equals(device.jid) || id!=device.id) {
-            try {found.put(id,bundle(peer,id,true));progress.accept(new LinkedHashMap<>(found));}
+        for(int id:new java.util.TreeSet<>(discoveryDevices(peer,force)))if(!peer.equals(device.jid) || id!=device.id) {
+            try {found.put(id,bundle(peer,id,force));progress.accept(new LinkedHashMap<>(found));}
             catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw interrupted;}
             catch(Exception failure){failures.add("Device "+id+": "+XmppRequestException.describe(failure));}
         }
@@ -143,7 +146,7 @@ public final class XmppOmemo2 implements AutoCloseable {
                 byte[] seen=device.seen(peer,id);
                 if(!force && seen!=null && device.trust(peer,id,seen)==Omemo2Device.Trust.REJECTED)continue;
                 if(!force && device.trustedSession(peer,id)) {result.put(id,null);continue;}
-                Omemo2Bundle found=bundle(peer,id,force);
+                Omemo2Bundle found=bundle(peer,id,true);
                 Omemo2Device.Trust trust=device.trust(peer,id,found.identity());
                 if(trust==Omemo2Device.Trust.TRUSTED)result.put(id,found);
                 else if(trust==Omemo2Device.Trust.UNDECIDED)throw new OmemoSendException(peer.equals(device.jid)
@@ -159,17 +162,31 @@ public final class XmppOmemo2 implements AutoCloseable {
         return result;
     }
     private String bare(String jid) throws Exception { if (jid == null || jid.indexOf('/') >= 0) throw new IllegalArgumentException("Bare peer required"); return JidCreate.entityBareFrom(jid).toString(); }
-    private synchronized Set<Integer> fetchDevices(String peer) throws Exception {
-        Set<Integer> ids = Omemo2DeviceList.ids(item(peer,DEVICES_NODE,null));
-        device.devices(peer,ids); lists.put(peer,new HashSet<>(ids)); refreshed.put(peer+"\n"+DEVICES_NODE,System.nanoTime()); return ids;
+    private Set<Integer> discoveryDevices(String peer,boolean force) throws Exception {
+        Set<Integer> known=lists.get(peer);return !force && known!=null && fresh(peer+"\n"+DEVICES_NODE) ? new HashSet<>(known) : fetchDevices(peer);
     }
-    private synchronized Omemo2Bundle bundle(String peer, int id, boolean refresh) throws Exception {
-        String key = peer+"\n"+id;
-        Omemo2Bundle known = refresh || !fresh(peer+"\n"+BUNDLES_NODE+"\n"+id) ? null : bundles.get(key);
-        if (known != null) {device.trustAutomatically(peer,id,known.identity());return known;}
-        StandardExtensionElement root = item(peer,BUNDLES_NODE,Integer.toString(id));
-        if (root == null) throw new java.security.GeneralSecurityException("OMEMO2 bundle unavailable");
-        Omemo2Bundle found = Omemo2Bundle.parse(root); device.observe(peer,id,found); bundles.put(key,found); refreshed.put(peer+"\n"+BUNDLES_NODE+"\n"+id,System.nanoTime()); changed.accept(peer); return found;
+    private Set<Integer> fetchDevices(String peer) throws Exception {
+        Object epoch; synchronized(this){if(closed)throw new IllegalStateException("OMEMO2 session closed");epoch=metadataEpochs.computeIfAbsent(peer,k->new Object());}
+        Set<Integer> ids=Omemo2DeviceList.ids(item(peer,DEVICES_NODE,null));
+        synchronized(this) {
+            if(closed || metadataEpochs.get(peer)!=epoch)throw new java.util.ConcurrentModificationException("OMEMO2 devices changed during discovery");
+            device.devices(peer,ids);lists.put(peer,new HashSet<>(ids));refreshed.put(peer+"\n"+DEVICES_NODE,System.nanoTime());return ids;
+        }
+    }
+    private Omemo2Bundle bundle(String peer,int id,boolean refresh) throws Exception {
+        String key=peer+"\n"+id;Object epoch;
+        synchronized(this) {
+            if(closed)throw new IllegalStateException("OMEMO2 session closed");epoch=metadataEpochs.computeIfAbsent(peer,k->new Object());
+            Omemo2Bundle known=refresh || !fresh(peer+"\n"+BUNDLES_NODE+"\n"+id) ? null : bundles.get(key);
+            if(known!=null){device.trustAutomatically(peer,id,known.identity());return known;}
+        }
+        StandardExtensionElement root=item(peer,BUNDLES_NODE,Integer.toString(id));
+        if(root==null)throw new java.security.GeneralSecurityException("OMEMO2 bundle unavailable");
+        Omemo2Bundle found=Omemo2Bundle.parse(root);
+        synchronized(this) {
+            if(closed || metadataEpochs.get(peer)!=epoch)throw new java.util.ConcurrentModificationException("OMEMO2 keys changed during discovery");
+            device.observe(peer,id,found);bundles.put(key,found);refreshed.put(peer+"\n"+BUNDLES_NODE+"\n"+id,System.nanoTime());changed.accept(peer);return found;
+        }
     }
     private StandardExtensionElement item(String peer, String node, String id) throws Exception {
         try {
@@ -193,9 +210,8 @@ public final class XmppOmemo2 implements AutoCloseable {
         }
     }
     private boolean fresh(String key) {
-        String node=key.contains("\n"+BUNDLES_NODE) ? key.substring(0,key.lastIndexOf('\n')) : key;
         Long time=refreshed.get(key);
-        return watched.contains(node) || time!=null && System.nanoTime()-time<java.util.concurrent.TimeUnit.MINUTES.toNanos(1);
+        return time!=null && System.nanoTime()-time<java.util.concurrent.TimeUnit.HOURS.toNanos(1);
     }
     /** Subscription support must not add extra round trips to each send. */
     private void watch(String peer,String node) {

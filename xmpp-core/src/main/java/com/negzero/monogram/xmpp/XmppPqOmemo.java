@@ -43,6 +43,7 @@ public final class XmppPqOmemo implements AutoCloseable {
             String peer = from.toString();
             synchronized (XmppPqOmemo.this) {
                 cacheEpochs.put(peer,new Object());
+                try{markDiscovered(peer,0);}catch(Exception failure){lastError=failure;}
                 // Prekey replenishment does not revoke an established ratchet or the active device list.
                 if(PqOmemoPep.DEVICES.equals(node)) {
                     try {
@@ -67,7 +68,7 @@ public final class XmppPqOmemo implements AutoCloseable {
                     } catch(Exception failure){lastError=failure;}
                 }
                 refreshed.keySet().removeIf(key -> key.startsWith(peer + "\n"));
-                bundles.keySet().removeIf(key -> key.startsWith(peer + "\n"));
+                // Keep the last validated public bundle; notifications only expire discovery freshness.
             }
             if (ready && peer.equals(device.jid) && repairPending.compareAndSet(false,true)) {
                 try { ownRepairs.execute(() -> {
@@ -101,7 +102,7 @@ public final class XmppPqOmemo implements AutoCloseable {
         synchronized (this) {
             requireReady(); epoch=cacheEpochs.computeIfAbsent(peer,k -> new Object());
             Long time=refreshed.get(key);
-            if (!force && time != null && System.nanoTime()-time < java.util.concurrent.TimeUnit.MINUTES.toNanos(1)) {
+            if (!force && time != null && System.nanoTime()-time < java.util.concurrent.TimeUnit.HOURS.toNanos(1)) {
                 PqOmemoBundle cached=bundles.get(key);
                 if(cached!=null)device.trustAutomatically(peer,id,cached,conversation);
                 return cached;
@@ -114,7 +115,7 @@ public final class XmppPqOmemo implements AutoCloseable {
             found=xml==null ? null : PqOmemoBundle.parse(xml);
         } catch(Exception failure) {
             synchronized(this) {
-                if(cacheEpochs.get(peer)==epoch) {bundles.remove(key);refreshed.remove(key);}
+                if(cacheEpochs.get(peer)==epoch) {refreshed.remove(key);}
             }
             throw failure;
         }
@@ -130,23 +131,42 @@ public final class XmppPqOmemo implements AutoCloseable {
     public List<PqOmemoDevice.Fingerprint> discover(String peer) throws Exception {
         return discover(peer,null);
     }
-    public List<PqOmemoDevice.Fingerprint> discover(String peer,String conversation) throws Exception {
+    public List<PqOmemoDevice.Fingerprint> discover(String peer,String conversation) throws Exception {return discover(peer,conversation,false);}
+    public List<PqOmemoDevice.Fingerprint> discover(String peer,String conversation,boolean force) throws Exception {
         if (conversation != null) conversation = PqOmemoDevice.bare(conversation);
         requireReady(); peer = PqOmemoDevice.bare(peer);
-        Set<Integer> active = new LinkedHashSet<>(devices(peer,true));
-        for (int id : new TreeSet<>(active)) if (!peer.equals(device.jid) || id != device.id) {
-            if(bundle(peer,id,true,conversation)==null && !hasTrustedSession(peer,id))active.remove(id);
+        Set<Integer> remembered=force ? null : rememberedDevices(peer);
+        Set<Integer> active;
+        if(remembered!=null && discoveryFresh(peer))active=new LinkedHashSet<>(remembered);
+        else {
+            active=new LinkedHashSet<>(devices(peer,force));
+            for(int id:new TreeSet<>(active))if(!peer.equals(device.jid) || id!=device.id) {
+                if(bundle(peer,id,force,conversation)==null && !hasTrustedSession(peer,id))active.remove(id);
+            }
+            markDiscovered(peer,System.currentTimeMillis());
         }
         List<PqOmemoDevice.Fingerprint> result = new ArrayList<>();
         for (PqOmemoDevice.Fingerprint key : device.fingerprints(peer,conversation)) result.add(key.withActive(active.contains(key.device)));
         return result;
+    }
+    private static String discoveryKey(String peer){return "discovery/"+Base64.getUrlEncoder().withoutPadding().encodeToString(peer.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+    private boolean discoveryFresh(String peer)throws Exception {
+        try(PqOmemoRecords tx=device.records.begin()) {
+            byte[] data=tx.get(discoveryKey(peer));if(data==null)return false;
+            if(data.length!=8)throw new java.security.GeneralSecurityException("Invalid discovery timestamp");
+            long time=java.nio.ByteBuffer.wrap(data).getLong(),age=System.currentTimeMillis()-time;
+            return time>0 && age>=0 && age<java.util.concurrent.TimeUnit.HOURS.toMillis(1);
+        }
+    }
+    private void markDiscovered(String peer,long time)throws Exception {
+        try(PqOmemoRecords tx=device.records.begin()){tx.put(discoveryKey(peer),java.nio.ByteBuffer.allocate(8).putLong(time).array());tx.commit();}
     }
     private Set<Integer> devices(String peer,boolean force) throws Exception {
         final Object epoch;
         synchronized (this) {
             requireReady();epoch=cacheEpochs.computeIfAbsent(peer,k -> new Object());
             Long time=listsRefreshed.get(peer);Set<Integer> cached=deviceLists.get(peer);
-            if(!force && cached!=null && time!=null && System.nanoTime()-time < java.util.concurrent.TimeUnit.MINUTES.toNanos(1))return cached;
+            if(!force && cached!=null && time!=null && System.nanoTime()-time < java.util.concurrent.TimeUnit.HOURS.toNanos(1))return cached;
         }
         Set<Integer> found=new LinkedHashSet<>(pep.devices(peer));
         if(found.size()>128)throw new java.security.GeneralSecurityException("Experimental PQ device list exceeds its supported limit");
@@ -212,7 +232,9 @@ public final class XmppPqOmemo implements AutoCloseable {
                 try (PqOmemoRecords tx = device.records.begin()) {
                     if (tx.get("blocked/" + PqOmemoSignalStore.peer(address)) != null) continue;
                 }
-                PqOmemoBundle keys=bundle(peer,id,false,conversation);
+                if(cached && hasTrustedSession(peer,id)) {result.add(new PqOmemoMessage.Target(peer,id,null));count++;continue;}
+                // New sessions need fresh one-time prekeys, never a discovery snapshot.
+                PqOmemoBundle keys=bundle(peer,id,true,conversation);
                 // A confirmed absent bundle cannot start a session; an existing pinned ratchet needs no prekeys.
                 if(keys==null && !hasTrustedSession(peer,id)) { missing++;continue; }
                 result.add(new PqOmemoMessage.Target(peer,id,keys)); count++;

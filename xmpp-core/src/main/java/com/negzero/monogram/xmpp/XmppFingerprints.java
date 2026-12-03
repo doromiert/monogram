@@ -11,8 +11,8 @@ import org.jivesoftware.smackx.omemo.trust.OmemoFingerprint;
 public final class XmppFingerprints implements AutoCloseable {
     public interface Source { Map<OmemoDevice,OmemoFingerprint> fetch(String address,boolean modern) throws Exception; }
     public interface ProgressSource extends Source {
-        Map<OmemoDevice,OmemoFingerprint> fetch(String address,boolean modern,Consumer<Map<OmemoDevice,OmemoFingerprint>> progress) throws Exception;
-        @Override default Map<OmemoDevice,OmemoFingerprint> fetch(String address,boolean modern) throws Exception { return fetch(address,modern,ignored -> {}); }
+        Map<OmemoDevice,OmemoFingerprint> fetch(String address,boolean modern,boolean force,Consumer<Map<OmemoDevice,OmemoFingerprint>> progress) throws Exception;
+        @Override default Map<OmemoDevice,OmemoFingerprint> fetch(String address,boolean modern) throws Exception { return fetch(address,modern,false,ignored -> {}); }
     }
     public static final class Partial extends Exception {
         final Map<OmemoDevice,OmemoFingerprint> identities;
@@ -30,7 +30,7 @@ public final class XmppFingerprints implements AutoCloseable {
         }
     }
     private static final class Cached {
-        final long time=System.nanoTime(); final Map<OmemoDevice,OmemoFingerprint> identities;
+        long time=System.nanoTime(); final Map<OmemoDevice,OmemoFingerprint> identities;
         final boolean failed;
         final String problem;
         Cached(Map<OmemoDevice,OmemoFingerprint> identities,boolean failed,String problem) { this.identities=Collections.unmodifiableMap(new LinkedHashMap<>(identities)); this.failed=failed; this.problem=problem; }
@@ -54,22 +54,23 @@ public final class XmppFingerprints implements AutoCloseable {
     private synchronized CompletableFuture<Cached> fetch(String address,boolean modern,boolean force,Request request) {
         if(closed) { CompletableFuture<Cached> failed=new CompletableFuture<>(); failed.completeExceptionally(new CancellationException()); return failed; }
         String key=key(address,modern); Cached cached=cache.get(key);
-        if(!force && cached!=null && !cached.failed && System.nanoTime()-cached.time<TimeUnit.MINUTES.toNanos(1)) return CompletableFuture.completedFuture(cached);
         Fetch existing=pending.get(key);
         if(existing!=null) {
             existing.watchers.add(request);
             if(request.interactive && workers.getQueue().remove(existing.task)) visibleWorkers.execute(existing.task);
             return existing.result;
         }
+        if(!force && cached!=null && System.nanoTime()-cached.time<TimeUnit.HOURS.toNanos(1)) return CompletableFuture.completedFuture(cached);
         Fetch fetch=new Fetch(); fetch.watchers.add(request); pending.put(key,fetch);
         fetch.task=new FutureTask<>(() -> {
             try {
                 Cached found;
                 try {
                     Map<OmemoDevice,OmemoFingerprint> ids=source instanceof ProgressSource
-                            ? ((ProgressSource)source).fetch(address,modern,partial -> progress(key,address,fetch,partial)) : source.fetch(address,modern);
+                            ? ((ProgressSource)source).fetch(address,modern,force,partial -> progress(key,address,fetch,partial)) : source.fetch(address,modern);
                     found=new Cached(ids,false,null);
-                } catch(Partial partial) { found=new Cached(partial.identities,true,partial.getMessage()); }
+                } catch(Partial partial) { found=retained(key,partial.identities,partial.getMessage()); }
+                catch(Exception failure) { found=retained(key,Collections.emptyMap(),XmppRequestException.describe(failure)); }
                 synchronized(this) { if(!closed && pending.get(key)==fetch) cache.put(key,found); pending.remove(key,fetch); fetch.watchers.clear(); }
                 fetch.result.complete(found);
             } catch(Exception failed) { synchronized(this) { pending.remove(key,fetch); fetch.watchers.clear(); } fetch.result.completeExceptionally(failed); }
@@ -77,8 +78,13 @@ public final class XmppFingerprints implements AutoCloseable {
         (request.interactive ? visibleWorkers : workers).execute(fetch.task);
         return fetch.result;
     }
+    private synchronized Cached retained(String key,Map<OmemoDevice,OmemoFingerprint> found,String problem) {
+        Map<OmemoDevice,OmemoFingerprint> kept=new LinkedHashMap<>();
+        Cached previous=cache.get(key);if(previous!=null)kept.putAll(previous.identities);
+        kept.putAll(found);return new Cached(kept,true,problem);
+    }
     private void progress(String key,String address,Fetch fetch,Map<OmemoDevice,OmemoFingerprint> identities) {
-        Cached value=new Cached(identities,true,"Device discovery is still in progress"); List<Request> listeners;
+        Cached value=retained(key,identities,"Device discovery is still in progress"); List<Request> listeners;
         synchronized(this) { if(pending.get(key)!=fetch) return; cache.put(key,value); listeners=new ArrayList<>(fetch.watchers); }
         for(Request request:listeners) request.progress(address,value);
     }
@@ -161,7 +167,7 @@ public final class XmppFingerprints implements AutoCloseable {
     public void invalidate(String address) {
         List<Fetch> stale=new ArrayList<>();
         synchronized(this) {
-            for(boolean modern:new boolean[]{false,true}) {String key=key(address,modern);cache.remove(key);Fetch fetch=pending.remove(key);if(fetch!=null)stale.add(fetch);}
+            for(boolean modern:new boolean[]{false,true}) {String key=key(address,modern);Cached old=cache.get(key);if(old!=null)old.time=Long.MIN_VALUE/2;Fetch fetch=pending.remove(key);if(fetch!=null)stale.add(fetch);}
         }
         for(Fetch fetch:stale) {fetch.task.cancel(true);fetch.result.completeExceptionally(new CancellationException("Device list changed; refresh required"));}
     }

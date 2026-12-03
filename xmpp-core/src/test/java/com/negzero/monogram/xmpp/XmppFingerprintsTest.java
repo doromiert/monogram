@@ -13,6 +13,19 @@ class XmppFingerprintsTest {
     Map<OmemoDevice,OmemoFingerprint> identity(String jid) throws Exception {
         return Collections.singletonMap(new OmemoDevice(JidCreate.entityBareFrom(jid),42),new OmemoFingerprint(String.join("",Collections.nCopies(64,"a"))));
     }
+    @Test void failedRefreshRetainsTheLastGoodSnapshotAndDoesNotPollOnEveryOpen() throws Exception {
+        AtomicInteger calls=new AtomicInteger();BlockingQueue<XmppFingerprints.Snapshot> updates=new LinkedBlockingQueue<>();
+        try(XmppFingerprints loader=new XmppFingerprints((jid,modern)->{
+            if(calls.incrementAndGet()>1)throw new java.io.IOException("offline");return identity(jid);
+        })) {
+            for(int round=0;round<3;round++) {
+                updates.clear();loader.load(Collections.singleton("bob@example.org"),false,round==1,updates::add);
+                XmppFingerprints.Snapshot found;do{found=updates.poll(2,TimeUnit.SECONDS);assertNotNull(found);}while(!found.complete);
+                assertEquals(1,found.identities.size());assertEquals(round==0?0:1,found.failed);
+            }
+            assertEquals(2,calls.get());
+        }
+    }
     @Test void partialAndFailedRefreshesKeepRowsUntilSuccessfulRemovalIsProven() throws Exception {
         Map<OmemoDevice,OmemoFingerprint> shown=new LinkedHashMap<>();shown.putAll(identity("bob@example.org"));shown.putAll(identity("carol@example.org"));
         Set<String> requested=new LinkedHashSet<>(Arrays.asList("bob@example.org","carol@example.org"));
@@ -68,7 +81,7 @@ class XmppFingerprintsTest {
         CountDownLatch partial=new CountDownLatch(1),release=new CountDownLatch(1),cancelled=new CountDownLatch(1);
         BlockingQueue<XmppFingerprints.Snapshot> first=new LinkedBlockingQueue<>(),second=new LinkedBlockingQueue<>();
         AtomicInteger calls=new AtomicInteger();
-        try(XmppFingerprints loader=new XmppFingerprints((XmppFingerprints.ProgressSource)(jid,modern,progress) -> {
+        try(XmppFingerprints loader=new XmppFingerprints((XmppFingerprints.ProgressSource)(jid,modern,force,progress) -> {
             int attempt=calls.incrementAndGet(); Map<OmemoDevice,OmemoFingerprint> ids=identity(jid); progress.accept(ids); partial.countDown();
             if(attempt==1) try { release.await(); } catch(InterruptedException stopped) { cancelled.countDown(); throw stopped; }
             return ids;
