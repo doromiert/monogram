@@ -12318,6 +12318,7 @@ public class ChatActivity extends BaseFragment implements
                         editingMessageObject.messageOwner.invert_media = invertMedia;
                     }
                     if (button == 8 || button == 7 || button == 4 && !chatAttachAlert.getPhotoLayout().getSelectedPhotos().isEmpty()) {
+                        chatAttachAlert.setButtonPressed(true);
                         if (chatAttachAlert != null && button != 8) {
                             chatAttachAlert.dismiss(true);
                         }
@@ -12395,6 +12396,7 @@ public class ChatActivity extends BaseFragment implements
                             scheduledMessagesCount += selectedPhotos.size();
                             updateScheduledInterface(true);
                         }
+                        chatAttachAlert.getPhotoLayout().clearSentSelection();
                         return;
                     } else if (chatAttachAlert != null) {
                         chatAttachAlert.dismissWithButtonClick(button);

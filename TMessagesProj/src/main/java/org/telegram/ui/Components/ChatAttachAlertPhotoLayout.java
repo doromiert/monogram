@@ -1838,6 +1838,11 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
 
 
 
+    /** SendingMediaInfo now owns these entries and paths; detach only the picker selection. */
+    public void clearSentSelection() {
+        selectedPhotos.clear();selectedPhotosOrder.clear();cameraPhotos.clear();
+    }
+
     public void clearSelectedPhotos() {
         spoilerItem.setText(LocaleController.getString(R.string.EnablePhotoSpoiler));
         spoilerItem.setAnimatedIcon(R.raw.photo_spoiler);

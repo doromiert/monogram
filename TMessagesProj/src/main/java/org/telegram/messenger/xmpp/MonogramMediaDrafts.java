@@ -67,7 +67,10 @@ public final class MonogramMediaDrafts {
                 boolean sendingBatch=false;
                 try { JSONObject state=load(owner);sendingBatch=state!=null && !state.optString("batch").isEmpty(); }
                 catch(Exception unavailable) { /* The normal restore reports unreadable metadata. */ }
-                if(sendingBatch) MessagesStorage.getInstance(owner.account).getMonogramDraftReferences(references -> restoreAfterHandoff(result,references==null ? Collections.emptySet() : references));
+                if(sendingBatch) SendMessagesHelper.afterMediaPreparation(() -> {
+                    if(!active())return;
+                    MessagesStorage.getInstance(owner.account).getMonogramDraftReferences(references -> restoreAfterHandoff(result,references==null ? Collections.emptySet() : references));
+                });
                 else restoreAfterHandoff(result,Collections.emptySet());
             });
         }
@@ -244,25 +247,18 @@ public final class MonogramMediaDrafts {
     }
     /** reserveFile follows native putMessages; the callback below runs behind that transaction on its storage queue. */
     public static void accepted(int account,TLRPC.Message message) {
-        if(message.params==null || !message.params.containsKey(BATCH) || !message.params.containsKey(ITEM)) return;
+        if(!message.out || message.random_id==0 || message.params==null || !message.params.containsKey(BATCH) || !message.params.containsKey(ITEM)) return;
         Owner owner=Owner.current(account,message.dialog_id);if(owner==null || !owner.key.equals(message.params.get(OWNER))) return;
-        final String batch=message.params.get(BATCH),item=message.params.get(ITEM);final int id=message.id;final long randomId=message.random_id;
+        final String batch=message.params.get(BATCH),item=message.params.get(ITEM);final long randomId=message.random_id;
         MessagesStorage storage=MessagesStorage.getInstance(account);
         storage.getStorageQueue().postRunnable(() -> {
             boolean durable=false;
             org.telegram.SQLite.SQLiteCursor cursor=null;
             try {
-                // A stored send may already be complete; the pending-only outbox cannot prove handoff.
-                cursor=storage.getDatabase().queryFinalized("SELECT data FROM messages_v2 WHERE uid=? AND out=1 AND mid IN (?, (SELECT mid FROM randoms_v2 WHERE uid=? AND random_id=? LIMIT 1))",owner.dialog,id,owner.dialog,randomId);
-                while(cursor.next()) {
-                    NativeByteBuffer data=cursor.byteBufferValue(0);if(data==null) continue;
-                    try {
-                        TLRPC.Message row=TLRPC.Message.TLdeserialize(data,data.readInt32(false),false);
-                        if(row==null) continue;
-                        row.readAttachPath(data,UserConfig.getInstance(account).getClientUserId());
-                        if(row.params!=null && owner.key.equals(row.params.get(OWNER)) && batch.equals(row.params.get(BATCH)) && item.equals(row.params.get(ITEM))) { durable=true;break; }
-                    } finally { data.reuse(); }
-                }
+                // The exact tuple came from this local send. Completed messages omit params from serialization;
+                // prove its native commit by account/dialog/random ID, including any server ID remap.
+                cursor=storage.getDatabase().queryFinalized("SELECT 1 FROM messages_v2 m INNER JOIN randoms_v2 r ON r.uid=m.uid AND r.mid=m.mid WHERE m.uid=? AND m.out=1 AND r.random_id=? LIMIT 1",owner.dialog,randomId);
+                durable=cursor.next();
             } catch(Exception unavailable) {
                 if(BuildVars.LOGS_ENABLED) FileLog.e("Media draft handoff: "+unavailable.getClass().getSimpleName());
             } finally { if(cursor!=null) cursor.dispose(); }
