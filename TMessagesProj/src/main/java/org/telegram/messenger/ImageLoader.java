@@ -864,6 +864,17 @@ public class ImageLoader {
 
         @Override
         public void run() {
+            try {
+                runInternal();
+            } finally {
+                synchronized (sync) {
+                    runningThread = null;
+                }
+                Thread.interrupted();
+            }
+        }
+
+        private void runInternal() {
             synchronized (sync) {
                 runningThread = Thread.currentThread();
                 Thread.interrupted();

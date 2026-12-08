@@ -81,3 +81,50 @@ not decode or download all media. The viewer retains three native image
 receivers, while at most eleven message descriptors make up its swipe window.
 Phone swipe/freeze acceptance remains a user check; no screenshots or account
 test messages were used.
+
+
+## Android long-session lifecycle corrections (0.2.267)
+
+Reported: general slowdown over time that improves after force restart, and
+occasional missing send transitions. Passive measurements of Android 17/API 37,
+arm64 afatDebug 0.2.266 (74839), showed 654–655 MiB total PSS, 8,133 views,
+195–198 live threads and one Activity. The process had been alive about 17.5 hours;
+it was not a fresh-start baseline. Memory and view counts stayed stable in the
+short idle sample. Historical frame counters showed 2.86% jank (p99 26 ms), and
+all Android animation scales were 1.0. These readings do not establish which
+objects caused the intermittent slow state or prove a speedup.
+
+Corrected concrete lifecycle defects without changing cache sizes, encryption
+state, media features or animation deadlines:
+
+- Wallpaper detach removes the actual view from its attachment list, allowing
+  its image receiver to detach when the last view leaves. The previous inverted
+  condition retained attached views and never reached the final detach.
+- Image decode tasks clear their worker-thread reference on every exit. A late
+  cancellation can no longer interrupt a subsequent task on that reused worker.
+- Lottie cache queue creation is synchronized and safely published, preventing
+  concurrent callers from creating extra permanent cache-worker threads.
+- Animated media cache failures still release the pending-task state/counter;
+  recycled drawables invalidate their parent on the UI thread.
+- Chat message replacement transfers pending send-animation references and
+  source geometry before rebinding. It replaces the retained old object rather
+  than losing the transition's identity. Only already-pending sends qualify;
+  history messages do not gain send animations.
+
+The first four corrections follow the corresponding upstream lifecycle fixes:
+[wallpaper detach](https://github.com/TelegramMessenger/Telegram-Android/commit/4e287145021409ae154004d216675d9cf80b1772)
+and [13.4.4 media source](https://github.com/TelegramMessenger/Telegram-Android/tree/7606ec2c479e52973bb7f6bee76ce30dfa925370/TMessagesProj/src/main/java/org/telegram).
+Only the isolated Java corrections are backported; the existing working native
+libraries are retained, and no new native decoding or networking changes apply.
+
+Desktop counterpart: GTK media uses bounded image/video caches and weak widget
+references/cancellation on detach, rather than these Android drawable and view
+classes. These corrections add no platform feature or wire-format difference;
+remaining general media/cache lifecycle acceptance gaps stay in the desktop
+feature-parity ledger. No desktop code changed for this Android report.
+
+Validation: signed afatDebug build and APK identity/update checks. No automated,
+emulator or interactive tests were run, following the user's standing instruction.
+Long-session improvement, send animation continuity and the under-400-ms feedback
+budget remain unverified on the affected normal-use flows. Do not describe the
+reported intermittent degradation as fully resolved until those are observed.

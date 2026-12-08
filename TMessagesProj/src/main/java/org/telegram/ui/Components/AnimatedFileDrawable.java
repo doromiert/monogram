@@ -175,16 +175,21 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
             loadFrameTask = null;
             BitmapsCache.incrementTaskCounter();
             RLottieDrawable.lottieCacheGenerateQueue.postRunnable(cacheGenRunnable = () -> {
-                bitmapsCache.createCache();
-                AndroidUtilities.runOnUIThread(() -> {
-                    if (cacheGenRunnable != null) {
-                        BitmapsCache.decrementTaskCounter();
-                        cacheGenRunnable = null;
-                    }
-                    generatingCache = false;
-                    chekDestroyDecoder();
-                    scheduleNextGetFrame();
-                });
+                try {
+                    bitmapsCache.createCache();
+                } catch (Throwable e) {
+                    FileLog.e(e);
+                } finally {
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (cacheGenRunnable != null) {
+                            BitmapsCache.decrementTaskCounter();
+                            cacheGenRunnable = null;
+                        }
+                        generatingCache = false;
+                        chekDestroyDecoder();
+                        scheduleNextGetFrame();
+                    });
+                }
             });
         }
     }
@@ -729,7 +734,7 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
             stream.cancel(true);
             stream = null;
         }
-        invalidateInternal();
+        AndroidUtilities.executeOnUIThread(this::invalidateInternal);
     }
 
     public void resetStream(boolean stop) {

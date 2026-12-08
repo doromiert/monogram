@@ -20991,6 +20991,7 @@ public class ChatActivity extends BaseFragment implements
             }
             if (oldMessage != null) {
                 obj.copyStableParams(oldMessage);
+                replacePendingSendAnimation(oldMessage, obj);
             } else {
                 obj.stableId = lastStableId++;
             }
@@ -25042,6 +25043,7 @@ public class ChatActivity extends BaseFragment implements
                         messagesDict[0].remove(messages.get(i).getId());
                         messagesDict[0].put(messageObject.getId(), messageObject);
                         messageObject.copyStableParams(messages.get(i));
+                        replacePendingSendAnimation(messages.get(i), messageObject);
                         if (type == MessageObject.TYPE_ACTION_WALLPAPER) {
                             final TLRPC.WallPaper oldWallpaper = messages.get(i).messageOwner.action.wallpaper;
                             final long newId = messageObject.messageOwner.action.wallpaper != null ? messageObject.messageOwner.action.wallpaper.id : (oldWallpaper != null ? oldWallpaper.id : 0);
@@ -26292,6 +26294,26 @@ public class ChatActivity extends BaseFragment implements
         replaceMessageObjects(messageObjects, loadIndex, remove, false);
     }
 
+    private void replacePendingSendAnimation(MessageObject old, MessageObject replacement) {
+        if (old == replacement) {
+            return;
+        }
+        int index = animatingMessageObjects.indexOf(old);
+        if (index < 0 && needAnimateToMessage != old) {
+            return;
+        }
+        replacement.wasJustSent = old.wasJustSent;
+        if (replacement.sendAnimationData == null) {
+            replacement.sendAnimationData = old.sendAnimationData;
+        }
+        if (index >= 0) {
+            animatingMessageObjects.set(index, replacement);
+        }
+        if (needAnimateToMessage == old) {
+            needAnimateToMessage = replacement;
+        }
+    }
+
     private void replaceMessageObjects(ArrayList<MessageObject> messageObjects, int loadIndex, boolean remove, boolean ignoreDateCheckBeforeRemove) {
         LongSparseArray<MessageObject.GroupedMessages> newGroups = null;
         for (int a = 0; a < messageObjects.size(); a++) {
@@ -26447,6 +26469,7 @@ public class ChatActivity extends BaseFragment implements
                 if (messageObject.type >= 0) {
                     messageObject.reactionsChanged |= old.isBotPendingDraft && !messageObject.isBotPendingDraft;
                     messageObject.copyStableParams(old);
+                    replacePendingSendAnimation(old, messageObject);
                     messages.set(index, messageObject);
                     if (chatAdapter != null && !chatAdapter.isFiltered) {
                         chatAdapter.updateRowAtPosition(chatAdapter.messagesStartRow + index);
