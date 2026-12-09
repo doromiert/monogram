@@ -38,7 +38,10 @@ public class MonogramNotificationSettingsTest {
         @Implementation public int getCurrentTime() { return 1_800_000_000; }
     }
     @Implements(value=BaseController.class,isInAndroidSdk=false)
-    public static class Base { @Implementation public void __constructor__(int account) {} }
+    public static class Base {
+        @Implementation public void __constructor__(int account) {}
+        @Implementation protected NotificationsController getNotificationsController() { return NotificationsController.getInstance(0); }
+    }
     @Implements(value=NotificationsController.class,isInAndroidSdk=false)
     public static class Notifications extends Base { @Implementation public static void __staticInitializer__() {} @Implementation public void __constructor__(int account){} }
     @Implements(value=MessageObject.class,isInAndroidSdk=false)
