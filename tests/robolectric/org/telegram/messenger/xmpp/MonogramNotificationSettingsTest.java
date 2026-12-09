@@ -23,6 +23,7 @@ public class MonogramNotificationSettingsTest {
     @Implements(value=MessagesController.class,isInAndroidSdk=false)
     public static class Settings {
         @Implementation public static void __staticInitializer__() {}
+        @Implementation public void __constructor__(int account) {}
         @Implementation public static SharedPreferences getNotificationsSettings(int account) {
             return RuntimeEnvironment.getApplication().getSharedPreferences("notification-restart-"+account,Context.MODE_PRIVATE);
         }
@@ -107,6 +108,15 @@ public class MonogramNotificationSettingsTest {
         int room=ReflectionHelpers.callInstanceMethod(notifications,"getNotifyOverride",ReflectionHelpers.ClassParameter.from(SharedPreferences.class,prefs),ReflectionHelpers.ClassParameter.from(long.class,-7L),ReflectionHelpers.ClassParameter.from(long.class,0L));
         int mentionSender=ReflectionHelpers.callInstanceMethod(notifications,"getNotifyOverride",ReflectionHelpers.ClassParameter.from(SharedPreferences.class,prefs),ReflectionHelpers.ClassParameter.from(long.class,42L),ReflectionHelpers.ClassParameter.from(long.class,0L));
         assertEquals(2,room);assertEquals(-1,mentionSender);
+        NotificationsController[] instances=ReflectionHelpers.getStaticField(NotificationsController.class,"Instance");
+        NotificationsController previous=instances[0];instances[0]=notifications;
+        try {
+            MessagesController controller=ReflectionHelpers.callConstructor(MessagesController.class,ReflectionHelpers.ClassParameter.from(int.class,0));
+            ReflectionHelpers.setField(controller,"notificationsPreferences",prefs);
+            prefs.edit().putInt("notify2_-8",0).commit();
+            assertTrue(controller.isDialogMuted(-7,0));
+            assertFalse(controller.isDialogMuted(-8,0));
+        } finally {instances[0]=previous;}
         refresh(0,-7);assertTrue(new NotificationsSettingsFacade(0).getProperty(NotificationsSettingsFacade.PROPERTY_MENTIONS_ONLY,-7,0,false));
         assertFalse(new NotificationsSettingsFacade(1).getProperty(NotificationsSettingsFacade.PROPERTY_MENTIONS_ONLY,-7,0,false));
         facade.clearPreference(-7,0);assertFalse(notifications.isMentionsOnly(-7,0));
