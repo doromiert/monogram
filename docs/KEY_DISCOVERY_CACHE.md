@@ -1,5 +1,19 @@
 # Encryption discovery cache (0.2.265)
 
+## Trusted-device retention (0.2.268)
+
+Android disables Smack's automatic 28-day own-device expiry and its 400-unanswered-send
+recipient cutoff. A quiet device remains eligible while it is published and trusted;
+presence is not an authenticated OMEMO activity signal. Successful active-device
+decryption updates its last-received timestamp in the same durable transaction.
+Explicitly blocked or removed devices remain excluded, and no identities or ratchets
+are replaced. Already-expired devices must republish their existing ID using their
+normal encryption setup; the update does not blindly resurrect inactive entries.
+Desktop Legacy/Classic/PQ do not expire devices by age or unanswered-send count.
+Its existing setup merges and republishes its current device ID while retaining keys.
+
+This changes recipient retention, not the hourly metadata-discovery cache below.
+
 Reliability is the first requirement, followed by ease of use and clear UI feedback.
 
 Routine public-key/device discovery uses an hour-long freshness window. This is

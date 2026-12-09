@@ -67,20 +67,31 @@ class LegacyIncomingIntegrationTest {
         catch(OmemoSendException changed) { if(changed.reason!=OmemoSendException.Reason.ROOM_CHANGED || !(changed.getCause() instanceof ConcurrentModificationException) || attempt>=4) throw changed;Thread.sleep(50); }
         for(OmemoDevice device:devices) session.decide(device,session.fingerprint(device),true);
     }
-    @Test void readOnlyOwnDeviceCannotBlockTrustedDirectRecipients() throws Exception {
+    @Test void quietTrustedDevicesRemainRecipientsWithoutOverridingBlocks() throws Exception {
         Inbox a=new Inbox(),b=new Inbox(),old=new Inbox();int sender=9821,recipient=9822,stale=9823;
         try(XmppSession alice=session(true,sender,a);XmppSession oldAlice=session(true,stale,old);XmppSession bob=session(false,recipient,b)) {
             alice.connect();oldAlice.connect();bob.connect();trust(alice,ALICE);trust(alice,BOB);trust(bob,ALICE);
             MonogramSignalStore records=MonogramLegacyOmemoService.instance().records();
             OmemoDevice own=new OmemoDevice(JidCreate.bareFrom(ALICE),sender),readOnly=new OmemoDevice(JidCreate.bareFrom(ALICE),stale);
-            int limit=OmemoConfiguration.getMaxReadOnlyMessageCount();assertTrue(OmemoConfiguration.getIgnoreReadOnlyDevices());
+            int limit=OmemoConfiguration.getMaxReadOnlyMessageCount();assertFalse(OmemoConfiguration.getIgnoreReadOnlyDevices());
+            assertFalse(OmemoConfiguration.getDeleteStaleDevices());
+            Date oldDate=new Date(System.currentTimeMillis()-TimeUnit.DAYS.toMillis(31));
+            records.setDateOfLastReceivedMessage(own,readOnly,oldDate);
+            records.setDateOfLastDeviceIdPublication(own,readOnly,oldDate);
+            OmemoManager.getInstanceFor(alice.connection(),sender).initialize();
+            assertTrue(alice.devices(ALICE).contains(readOnly),"Quiet own device was expired during setup");
+            records.setDateOfLastReceivedMessage(readOnly,own,oldDate);
             records.storeOmemoMessageCounter(own,readOnly,limit);
             String id=alice.send(BOB,"A quiet own device must not block this encrypted DM",true);
             XmppMessage received=b.next();assertEquals(id,received.ids.get("stanza"));assertTrue(received.readable);
             assertEquals("A quiet own device must not block this encrypted DM",received.body);
-            assertEquals(limit,records.loadOmemoMessageCounter(own,readOnly));
+            XmppMessage copy=old.next();assertEquals(id,copy.ids.get("stanza"));assertTrue(copy.readable);
+            assertTrue(records.getDateOfLastReceivedMessage(readOnly,own).after(oldDate));
             assertEquals(org.jivesoftware.smackx.omemo.trust.TrustState.trusted,alice.trustState(readOnly,alice.fingerprint(readOnly)));
             for(OmemoDevice device:alice.devices(BOB)) records.storeOmemoMessageCounter(own,device,limit);
+            String quiet=alice.send(BOB,"Quiet contact devices must still receive messages",true);
+            XmppMessage quietReceived=b.next();assertEquals(quiet,quietReceived.ids.get("stanza"));assertTrue(quietReceived.readable);
+            for(OmemoDevice device:alice.devices(BOB)) alice.decide(device,alice.fingerprint(device),false);
             OmemoSendException failure=assertThrows(OmemoSendException.class,() -> alice.send(BOB,"Must not send only to ourselves",true));
             assertEquals(OmemoSendException.Reason.NO_TRUSTED_DEVICES,failure.reason);
         }

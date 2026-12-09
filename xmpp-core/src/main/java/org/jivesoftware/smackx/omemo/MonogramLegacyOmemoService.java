@@ -42,6 +42,9 @@ public final class MonogramLegacyOmemoService extends OmemoService<IdentityKeyPa
     private MonogramLegacyOmemoService(MonogramSignalStore store) { records=store;setOmemoStoreBackend(store); }
     public static synchronized void setup(MonogramSignalStore store) {
         if(instance!=null) throw new IllegalStateException("Legacy OMEMO is already initialized");
+        // Quiet trusted devices must remain recipients; only explicit device/trust changes remove them.
+        OmemoConfiguration.setDeleteStaleDevices(false);
+        OmemoConfiguration.setIgnoreReadOnlyDevices(false);
         instance=new MonogramLegacyOmemoService(store);setInstance(instance);
     }
     public static MonogramLegacyOmemoService instance() {
@@ -172,6 +175,7 @@ public final class MonogramLegacyOmemoService extends OmemoService<IdentityKeyPa
                 LegacyIncomingJournal.Received result=records.withTransaction(manager.getOwnDevice(),tx,() -> {
                     LegacyIncomingJournal.Received existing=journal.find(tx,context,digest);if(existing!=null) return existing;
                     OmemoMessage.Received clear=super.decryptMessage(guard,org.jxmpp.jid.impl.JidCreate.bareFrom(context.author),element);
+                    records.setDateOfLastReceivedMessage(manager.getOwnDevice(),clear.getSenderDevice(),new Date());
                     Message completion=null;
                     if(clear.isPreKeyMessage() && OmemoConfiguration.getCompleteSessionWithEmptyMessage()) {
                         OmemoDevice sender=clear.getSenderDevice();
