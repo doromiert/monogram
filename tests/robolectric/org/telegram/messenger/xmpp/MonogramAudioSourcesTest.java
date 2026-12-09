@@ -93,6 +93,13 @@ public class MonogramAudioSourcesTest {
             assertEquals(1,MonogramAudioSearch.filter(Collections.singletonList(entry),"istanbul",()->false).size());
         } finally {Locale.setDefault(previous);}
     }
+    @Test public void storySongSearchRetainsOriginalMessagesAndHonorsCancellation() {
+        ArrayList<MediaController.AudioEntry> entries=MonogramAudioSources.query(1);
+        ArrayList<MessageObject> messages=new ArrayList<>();for(MediaController.AudioEntry entry:entries) messages.add(entry.messageObject);
+        ArrayList<MessageObject> found=MonogramAudioSearch.filterMessages(messages,"song",()->false);
+        assertEquals(1,found.size());assertSame(messages.get(0),found.get(0));
+        assertNull(MonogramAudioSearch.filterMessages(messages,"song",()->true));assertEquals(0,provider.opens);
+    }
     @Test public void indexedAudioWithoutDataStaysAsUriAndDoesNotOpenOrCopyTheLibrary() {
         ArrayList<MediaController.AudioEntry> entries=MonogramAudioSources.query(1);
         assertEquals(2,entries.size());assertEquals(0,provider.opens);assertFalse(directory(1).exists());

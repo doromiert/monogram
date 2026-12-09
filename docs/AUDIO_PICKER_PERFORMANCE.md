@@ -4,6 +4,9 @@ The mobile attachment audio picker previously scanned/transliterated the complet
 library in its UI-thread adapter fill, highlighted every matching MessageObject,
 and ran a synchronous animated DiffUtil comparison even when an entire library was
 replaced. The reported phone exposes 3,224 music rows through MediaStore.
+The separate story/profile song picker had the same scan/diff pattern; it now
+uses the same background matching and bind-time highlighting for local/profile
+sections, with cancellation on dismissal and loading feedback while searching.
 
 Local filtering now runs on searchQueue with a 150 ms debounce and generation
 cancellation. A pending query shows the existing loading row immediately. Only the

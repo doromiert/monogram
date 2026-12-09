@@ -47,6 +47,7 @@ import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
+import org.telegram.messenger.xmpp.MonogramAudioSearch;
 import org.telegram.messenger.utils.RectFMergeBounding;
 import org.telegram.messenger.utils.TextWatcherImpl;
 import org.telegram.tgnet.ConnectionsManager;
@@ -228,7 +229,8 @@ public class SelectAudioAlert extends BottomSheetWithRecyclerListView implements
                         loadGlobalAudioDelayed();
 //                    }
                 }
-                adapter.update(true);
+                searchLibrary();
+                refreshAudioList();
             }
         });
         searchField.editText.setHint(LocaleController.getString(R.string.Search));
@@ -372,12 +374,13 @@ public class SelectAudioAlert extends BottomSheetWithRecyclerListView implements
     public SelectAudioAlert withoutSavedMusic() {
         this.withoutSavedMusic = true;
         this.local = false;
-        adapter.update(true);
+        refreshAudioList();
         return this;
     }
 
     @Override
     public void dismiss() {
+        libraryDetached=true;cancelLibrarySearch();
         super.dismiss();
 
         if (playingAudio != null && MediaController.getInstance().isPlayingMessage(playingAudio)) {
@@ -394,7 +397,7 @@ public class SelectAudioAlert extends BottomSheetWithRecyclerListView implements
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.musicListLoaded) {
-            adapter.update(true);
+            searchLibrary();refreshAudioList();
         }
     }
 
@@ -415,12 +418,52 @@ public class SelectAudioAlert extends BottomSheetWithRecyclerListView implements
     }
 
     private String query;
+    private volatile int librarySearchGeneration;
+    private Runnable librarySearchRunnable;
+    private boolean librarySearchLoading, libraryDetached;
+    private ArrayList<MessageObject> filteredLocalAudio=new ArrayList<>(),filteredProfileAudio=new ArrayList<>();
+
+    private void refreshAudioList() {
+        if(adapter!=null) {
+            long started=android.os.SystemClock.elapsedRealtime();
+            int count=localAudio.size()+sharedAudio.size()+globalAudio.size()+(savedMusicList==null ? 0 : savedMusicList.list.size());
+            adapter.update(count<=200 && adapter.getItemCount()<=200);
+            long elapsed=android.os.SystemClock.elapsedRealtime()-started;
+            if(org.telegram.messenger.BuildVars.LOGS_ENABLED && elapsed>=50) FileLog.d("Monogram song picker UI rows="+adapter.getItemCount()+" update_ms="+elapsed);
+        }
+    }
+    private void cancelLibrarySearch() {
+        librarySearchGeneration++;
+        if(librarySearchRunnable!=null) Utilities.searchQueue.cancelRunnable(librarySearchRunnable);
+        librarySearchRunnable=null;librarySearchLoading=false;
+    }
+    private void searchLibrary() {
+        cancelLibrarySearch();filteredLocalAudio=new ArrayList<>();filteredProfileAudio=new ArrayList<>();
+        if(libraryDetached || TextUtils.isEmpty(query)) return;
+        final int generation=librarySearchGeneration;final String searched=query;
+        final ArrayList<MessageObject> localSnapshot=new ArrayList<>(localAudio);
+        final ArrayList<MessageObject> profileSnapshot=savedMusicList==null ? new ArrayList<>() : new ArrayList<>(savedMusicList.list);
+        librarySearchLoading=true;
+        librarySearchRunnable=()->{
+            long started=android.os.SystemClock.elapsedRealtime();
+            ArrayList<MessageObject> localFound=MonogramAudioSearch.filterMessages(localSnapshot,searched,()->generation!=librarySearchGeneration);
+            if(localFound==null) return;
+            ArrayList<MessageObject> profileFound=MonogramAudioSearch.filterMessages(profileSnapshot,searched,()->generation!=librarySearchGeneration);
+            if(profileFound==null) return;
+            if(org.telegram.messenger.BuildVars.LOGS_ENABLED) FileLog.d("Monogram song picker filter rows="+(localSnapshot.size()+profileSnapshot.size())+" matches="+(localFound.size()+profileFound.size())+" worker_ms="+(android.os.SystemClock.elapsedRealtime()-started));
+            AndroidUtilities.runOnUIThread(()->{
+                if(libraryDetached || generation!=librarySearchGeneration || !TextUtils.equals(query,searched)) return;
+                filteredLocalAudio=localFound;filteredProfileAudio=profileFound;librarySearchLoading=false;librarySearchRunnable=null;refreshAudioList();
+            });
+        };
+        Utilities.searchQueue.postRunnable(librarySearchRunnable,150);
+    }
     public void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         adapter.itemsOffset = 1;
         int height = dp(64);
         items.add(UItem.asSpace(dp(64)));
         if (local || withoutSavedMusic) {
-            height += addSection(true, items, getString(R.string.AudioSearchLocal), localAudio, false, false, -1);
+            height += addSection(true, items, getString(R.string.AudioSearchLocal), localAudio, loadingLocalAudio, false, -1);
         }
         if (!local) {
             if (TextUtils.isEmpty(query) && !withoutSavedMusic) {
@@ -453,25 +496,12 @@ public class SelectAudioAlert extends BottomSheetWithRecyclerListView implements
         if (messageObjects == null || messageObjects.isEmpty() && !loading) {
             return 0;
         }
-        final ArrayList<MessageObject> filtered = new ArrayList<>();
-        final String lquery = query == null ? null : query.toLowerCase();
-        final String tquery = AndroidUtilities.translitSafe(lquery);
-        for (final MessageObject messageObject : messageObjects) {
-            if (!filter) {
-                messageObject.setQuery(query);
-                filtered.add(messageObject);
-            } else if (TextUtils.isEmpty(lquery) || messageObjects == sharedAudio) {
-                messageObject.setQuery(null);
-                filtered.add(messageObject);
-            } else {
-                final String title = messageObject.getMusicTitle();
-                final String author = messageObject.getMusicAuthor();
-                if (matches(lquery, tquery, title) || matches(lquery, tquery, author)) {
-                    messageObject.setQuery(query);
-                    filtered.add(messageObject);
-                }
-            }
+        ArrayList<MessageObject> filtered=messageObjects;
+        if(filter && !TextUtils.isEmpty(query)) {
+            filtered=messageObjects==localAudio ? filteredLocalAudio : filteredProfileAudio;
+            loading|=librarySearchLoading;
         }
+        if(messageObjects==localAudio) loading|=loadingLocalAudio;
         if (filtered.isEmpty() && !loading) {
             return 0;
         }
@@ -483,7 +513,7 @@ public class SelectAudioAlert extends BottomSheetWithRecyclerListView implements
         adapter.whiteSectionStart();
         items.add(UItem.asHeader(name));
         for (final MessageObject messageObject : filtered) {
-            items.add(SharedAudioCell.Factory.as(messageObject, this::needPlayMessage));
+            items.add(SharedAudioCell.Factory.as(messageObject, this::needPlayMessage, filter && TextUtils.isEmpty(query) ? null : query));
             height += dp(56);
         }
         if (loading) {
@@ -498,17 +528,6 @@ public class SelectAudioAlert extends BottomSheetWithRecyclerListView implements
         }
         adapter.whiteSectionEnd();
         return height;
-    }
-
-    private boolean matches(String lquery, String tquery, String name) {
-        if (name == null) return false;
-        final String lname = name.toLowerCase();
-        if (lname.startsWith(lquery) || lname.contains(" " + lquery))
-            return true;
-        final String tname = AndroidUtilities.translitSafe(lname);
-        if (tname.startsWith(tquery) || tname.contains(" " + tquery))
-            return true;
-        return false;
     }
 
     private int nextSearchRate;
@@ -578,10 +597,10 @@ public class SelectAudioAlert extends BottomSheetWithRecyclerListView implements
                 sharedAudioHasMore = false;
                 nextSearchRate = 0;
             }
-            adapter.update(true);
+            refreshAudioList();
         }));
 
-        adapter.update(true);
+        refreshAudioList();
     }
 
     private String globalAudioOffset;
@@ -674,13 +693,13 @@ public class SelectAudioAlert extends BottomSheetWithRecyclerListView implements
                 globalAudioOffset = res.next_offset;
                 globalAudioHasMore = !globalAudio.isEmpty() && !TextUtils.isEmpty(globalAudioOffset);
 
-                adapter.update(true);
+                refreshAudioList();
             } else {
-                adapter.update(true);
+                refreshAudioList();
             }
         });
 
-        adapter.update(true);
+        refreshAudioList();
     }
 
     private boolean loadingLocalAudio;
@@ -758,7 +777,7 @@ public class SelectAudioAlert extends BottomSheetWithRecyclerListView implements
             AndroidUtilities.runOnUIThread(() -> {
                 loadingLocalAudio = false;
                 localAudio.addAll(newAudioEntries);
-                adapter.update(true);
+                searchLibrary();refreshAudioList();
             });
         });
     }
@@ -766,11 +785,13 @@ public class SelectAudioAlert extends BottomSheetWithRecyclerListView implements
     @Override
     public void onAttachedToWindow() {
         super.onAttachedToWindow();
+        libraryDetached=false;searchLibrary();refreshAudioList();
         NotificationCenter.getInstance(currentAccount).addObserver(this, NotificationCenter.musicListLoaded);
     }
 
     @Override
     public void onDetachedFromWindow() {
+        libraryDetached=true;cancelLibrarySearch();
         super.onDetachedFromWindow();
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.musicListLoaded);
     }

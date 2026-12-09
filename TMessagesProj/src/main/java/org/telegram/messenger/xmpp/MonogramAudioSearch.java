@@ -2,6 +2,7 @@ package org.telegram.messenger.xmpp;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.MediaController;
+import org.telegram.messenger.MessageObject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -25,5 +26,14 @@ public final class MonogramAudioSearch {
         if(lower.startsWith(query) || lower.contains(" "+query)) return true;
         String translated=AndroidUtilities.translitSafe(lower);
         return translated.startsWith(transliterated) || translated.contains(" "+transliterated);
+    }
+    public static ArrayList<MessageObject> filterMessages(List<MessageObject> entries,String query,BooleanSupplier cancelled) {
+        String q=query.toLowerCase(Locale.ROOT),transliterated=AndroidUtilities.translitSafe(q);
+        ArrayList<MessageObject> found=new ArrayList<>();
+        for(MessageObject entry:entries) {
+            if(Thread.currentThread().isInterrupted() || cancelled.getAsBoolean()) return null;
+            if(q.isEmpty() || matches(entry.getMusicTitle(),q,transliterated) || matches(entry.getMusicAuthor(),q,transliterated)) found.add(entry);
+        }
+        return cancelled.getAsBoolean() ? null : found;
     }
 }

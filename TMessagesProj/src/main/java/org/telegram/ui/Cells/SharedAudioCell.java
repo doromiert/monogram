@@ -823,6 +823,7 @@ public class SharedAudioCell extends FrameLayout implements DownloadController.F
             final SharedAudioCell cell = (SharedAudioCell) view;
             if (item.object instanceof MessageObject) {
                 final MessageObject messageObject = (MessageObject) item.object;
+                if(item.textValue!=null) messageObject.setQuery(item.textValue.toString());
                 cell.setMessageObject(messageObject, divider);
             } else if (item.object instanceof MediaController.AudioEntry) {
                 final MediaController.AudioEntry audioEntry = (MediaController.AudioEntry) item.object;
@@ -841,6 +842,9 @@ public class SharedAudioCell extends FrameLayout implements DownloadController.F
             item.object = messageObject;
             item.object2 = playAudio;
             return item;
+        }
+        public static UItem as(MessageObject message, Utilities.CallbackReturn<MessageObject, Boolean> playAudio, String query) {
+            UItem item=as(message,playAudio);item.textValue=query==null ? "" : query;return item;
         }
 
         public static UItem as(MediaController.AudioEntry audioEntry, Utilities.CallbackReturn<MessageObject, Boolean> playAudio) {
