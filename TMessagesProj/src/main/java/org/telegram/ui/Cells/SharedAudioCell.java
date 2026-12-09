@@ -826,6 +826,7 @@ public class SharedAudioCell extends FrameLayout implements DownloadController.F
                 cell.setMessageObject(messageObject, divider);
             } else if (item.object instanceof MediaController.AudioEntry) {
                 final MediaController.AudioEntry audioEntry = (MediaController.AudioEntry) item.object;
+                if(item.textValue!=null) audioEntry.messageObject.setQuery(item.textValue.toString());
                 cell.setTag(audioEntry);
                 cell.setMessageObject(audioEntry.messageObject, divider);
             }
@@ -849,6 +850,12 @@ public class SharedAudioCell extends FrameLayout implements DownloadController.F
             return item;
         }
 
+        public static UItem as(MediaController.AudioEntry entry, Utilities.CallbackReturn<MessageObject, Boolean> playAudio, String query) {
+            UItem item=as(entry,playAudio);
+            item.textValue=query==null ? "" : query;
+            return item;
+        }
+
         @Override
         public boolean equals(UItem a, UItem b) {
             return a.id == b.id && a.object == b.object;
@@ -856,7 +863,7 @@ public class SharedAudioCell extends FrameLayout implements DownloadController.F
 
         @Override
         public boolean contentsEquals(UItem a, UItem b) {
-            return a.id == b.id && a.object == b.object;
+            return a.id == b.id && a.object == b.object && a.checked == b.checked && TextUtils.equals(a.textValue,b.textValue);
         }
     }
 }

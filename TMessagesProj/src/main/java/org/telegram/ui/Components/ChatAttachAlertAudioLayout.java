@@ -37,6 +37,7 @@ import org.telegram.messenger.Utilities;
 import org.telegram.messenger.audioinfo.AudioInfo;
 import org.telegram.messenger.utils.TextWatcherImpl;
 import org.telegram.messenger.xmpp.MonogramAudioSources;
+import org.telegram.messenger.xmpp.MonogramAudioSearch;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.AlertDialog;
@@ -78,6 +79,10 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
     private boolean loadingAudio;
 
     private ArrayList<MediaController.AudioEntry> audioEntries = new ArrayList<>();
+    private ArrayList<MediaController.AudioEntry> localSearchResults = new ArrayList<>();
+    private volatile int localSearchGeneration;
+    private Runnable localSearchRunnable;
+    private boolean localSearchLoading, pickerVisible;
     private Object mediaDraftOwner;
     private final HashSet<MediaController.AudioEntry> selectedAudios = new java.util.LinkedHashSet<>();
 
@@ -137,6 +142,7 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
                     AndroidUtilities.runOnUIThread(searchGlobalRunnable, 1500);
                 }
 
+                searchLocal();
                 updateWithSavingScroll();
             }
         });
@@ -276,9 +282,8 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
             adapter.whiteSectionStart();
             for (int i = 0; i < audioEntries.size(); ++i) {
                 final MediaController.AudioEntry audioEntry = audioEntries.get(i);
-                audioEntry.messageObject.setQuery(null);
                 items.add(
-                    SharedAudioCell.Factory.as(audioEntry, this::needPlayMessage)
+                    SharedAudioCell.Factory.as(audioEntry, this::needPlayMessage, null)
                         .setChecked(selectedAudios.contains(audioEntry))
                         .setId(-1)
                 );
@@ -341,42 +346,23 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
                 adapter.whiteSectionEnd();
             }
         } else {
-            final String q = query.toLowerCase();
-            final String tq = AndroidUtilities.translitSafe(q);
-
             boolean addedHeader = false;
-            for (int i = 0; i < audioEntries.size(); ++i) {
-                final MediaController.AudioEntry audioEntry = audioEntries.get(i);
-
-                boolean matches = false;
-                if (audioEntry.author != null) {
-                    final String a = audioEntry.author.toLowerCase();
-                    final String ta = AndroidUtilities.translitSafe(a);
-                    matches = matches || a.startsWith(q) || a.contains(" " + q) || ta.startsWith(tq) || ta.contains(" " + tq);
-                }
-                if (audioEntry.title != null) {
-                    final String t =  audioEntry.title.toLowerCase();
-                    final String tt = AndroidUtilities.translitSafe(t);
-                    matches = matches || t.startsWith(q) || t.contains(" " + q) || tt.startsWith(tq) || tt.contains(" " + tq);
-                }
-
-                if (matches) {
-                    if (!addedHeader) {
-                        if (items.size() > firstIndex) {
-                            items.add(UItem.asShadow(-97, null));
-                        }
-                        adapter.whiteSectionStart();
-                        items.add(UItem.asHeader(10, getString(R.string.AudioSearchLocal)));
-                        addedHeader = true;
+            for (MediaController.AudioEntry audioEntry : localSearchResults) {
+                if (!addedHeader) {
+                    if (items.size() > firstIndex) {
+                        items.add(UItem.asShadow(-97, null));
                     }
-                    audioEntry.messageObject.setQuery(query);
-                    items.add(
-                        SharedAudioCell.Factory.as(audioEntry, this::needPlayMessage)
-                            .setChecked(selectedAudios.contains(audioEntry))
-                            .setId(10)
-                    );
+                    adapter.whiteSectionStart();
+                    items.add(UItem.asHeader(10, getString(R.string.AudioSearchLocal)));
+                    addedHeader = true;
                 }
+                items.add(
+                    SharedAudioCell.Factory.as(audioEntry, this::needPlayMessage, query)
+                        .setChecked(selectedAudios.contains(audioEntry))
+                        .setId(10)
+                );
             }
+            if (localSearchLoading || loadingAudio) items.add(UItem.asFlicker(14, FlickerLoadingView.AUDIO_TYPE));
             adapter.whiteSectionEnd();
 
             if (foundInChats != null && (!foundInChats.isEmpty() || searchChatsRequestId >= 0 || loadingSearchChats)) {
@@ -446,6 +432,7 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
     }
 
     private final Runnable updateWithSavingScrollRunnable = () -> {
+        final long started=android.os.SystemClock.elapsedRealtime();
         boolean atTop = !listView.canScrollVertically(-1);
         int position = -1, top = -1;
         for (int i = 0; i < listView.getChildCount(); ++i) {
@@ -454,7 +441,8 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
             top = child.getTop();
             if (position >= 0) break;
         }
-        listView.adapter.update(true);
+        // Full-library replacement/search diffs grow quadratically when most rows change.
+        listView.adapter.update(animateLibraryChanges());
         if (atTop) {
             listView.layoutManager.scrollToPositionWithOffset(0, 0);
         } else if (position >= 0) {
@@ -464,7 +452,14 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
                 listView.layoutManager.scrollToPositionWithOffset(savedPosition, savedTop - listView.getPaddingTop());
 //            });
         }
+        long elapsed=android.os.SystemClock.elapsedRealtime()-started;
+        if(org.telegram.messenger.BuildVars.LOGS_ENABLED && elapsed>=50) FileLog.d("Monogram audio picker UI rows="+listView.adapter.getItemCount()+" update_ms="+elapsed);
     };
+
+    private boolean animateLibraryChanges() {
+        int sources=audioEntries.size()+foundInChats.size()+foundGlobal.size()+(savedMusicList==null ? 0 : savedMusicList.list.size());
+        return sources<=200 && listView.adapter.getItemCount()<=200;
+    }
 
     private void onItemClick(UItem item, View view, int position, float x, float y) {
         if (item != null && item.id == LOAD_MORE_SEARCH_PROFILE) {
@@ -535,6 +530,8 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
 
     @Override
     public void onHide() {
+        pickerVisible = false;
+        cancelLocalSearch();
         if (playingAudio != null && MediaController.getInstance().isPlayingMessage(playingAudio)) {
             MediaController.getInstance().cleanupPlayer(true, true);
         }
@@ -619,6 +616,8 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
 
     @Override
     public void onShow(ChatAttachAlert.AttachAlertLayout previousLayout) {
+        pickerVisible = true;
+        searchLocal();
         Object owner=parentAlert.mediaDraftOwner();if(owner==null || owner!=mediaDraftOwner) selectedAudios.clear();mediaDraftOwner=owner;
         loadAudio();
         searchChats();
@@ -668,7 +667,7 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
         } else if (id == NotificationCenter.musicListLoaded) {
             if (args[0] == savedMusicList) {
                 if (listView != null) {
-                    listView.adapter.update(true);
+                    updateWithSavingScroll();
                 }
             }
         }
@@ -706,7 +705,7 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
             boolean exists=false;for(MediaController.AudioEntry selected:selectedAudios) if(java.util.Objects.equals(selected.messageObject.messageOwner.attachPath,entry.messageObject.messageOwner.attachPath)) { exists=true;break; }
             if(!exists) { selectedAudios.add(entry);audioEntries.add(0,entry); }
         }
-        updateWithSavingScroll();parentAlert.updateCountButton(0);
+        searchLocal();updateWithSavingScroll();parentAlert.updateCountButton(0);
     }
     public ArrayList<MessageObject> getSelected() {
         ArrayList<MessageObject> audios = new ArrayList<>();
@@ -757,6 +756,34 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
         }
     }
 
+    private void cancelLocalSearch() {
+        localSearchGeneration++;
+        if(localSearchRunnable!=null) Utilities.searchQueue.cancelRunnable(localSearchRunnable);
+        localSearchRunnable=null;localSearchLoading=false;
+    }
+
+    private void searchLocal() {
+        cancelLocalSearch();
+        localSearchResults=new ArrayList<>();
+        if(!pickerVisible || TextUtils.isEmpty(query)) return;
+        final int generation=localSearchGeneration;
+        final String searched=query;
+        final ArrayList<MediaController.AudioEntry> snapshot=new ArrayList<>(audioEntries);
+        localSearchLoading=true;
+        localSearchRunnable=()->{
+            long started=android.os.SystemClock.elapsedRealtime();
+            ArrayList<MediaController.AudioEntry> found=MonogramAudioSearch.filter(snapshot,searched,()->generation!=localSearchGeneration);
+            if(found==null) return;
+            if(org.telegram.messenger.BuildVars.LOGS_ENABLED) FileLog.d("Monogram audio picker filter rows="+snapshot.size()+" matches="+found.size()+" worker_ms="+(android.os.SystemClock.elapsedRealtime()-started));
+            AndroidUtilities.runOnUIThread(()->{
+                if(generation!=localSearchGeneration || !pickerVisible || !TextUtils.equals(query,searched)) return;
+                localSearchResults=found;localSearchLoading=false;localSearchRunnable=null;
+                updateWithSavingScroll();
+            });
+        };
+        Utilities.searchQueue.postRunnable(localSearchRunnable,150);
+    }
+
     private void loadAudio() {
         if (loadingAudio) return;
         loadingAudio = true;
@@ -769,6 +796,7 @@ public class ChatAttachAlertAudioLayout extends ChatAttachAlert.AttachAlertLayou
                     if(!found) newAudioEntries.add(0,selected);
                 }
                 audioEntries = newAudioEntries;
+                searchLocal();
                 updateWithSavingScroll();
                 listView.post(this::loadVisibleCovers);
             });

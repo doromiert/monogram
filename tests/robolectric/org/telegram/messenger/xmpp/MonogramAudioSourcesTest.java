@@ -79,6 +79,20 @@ public class MonogramAudioSourcesTest {
         provider.source.delete();
     }
     File directory(int account) { return new File(RuntimeEnvironment.getApplication().getCacheDir(),"monogram-audio-"+account); }
+    @Test public void largeLibrarySearchUsesMetadataAndPreservesEntryIdentity() {
+        ArrayList<MediaController.AudioEntry> library=new ArrayList<>();
+        for(int i=0;i<10000;i++) {MediaController.AudioEntry entry=new MediaController.AudioEntry();entry.title="Track "+i;library.add(entry);}
+        ArrayList<MediaController.AudioEntry> found=MonogramAudioSearch.filter(library,"track 9999",()->false);
+        assertEquals(1,found.size());assertSame(library.get(9999),found.get(0));assertNull(found.get(0).messageObject);
+        java.util.concurrent.atomic.AtomicInteger checks=new java.util.concurrent.atomic.AtomicInteger();
+        assertNull(MonogramAudioSearch.filter(library,"track",()->checks.incrementAndGet()>=100));assertTrue(checks.get()<=101);
+    }
+    @Test public void localSearchCaseDoesNotDependOnDeviceLocale() {
+        Locale previous=Locale.getDefault();
+        try {Locale.setDefault(new Locale("tr","TR"));MediaController.AudioEntry entry=new MediaController.AudioEntry();entry.title="ISTANBUL";
+            assertEquals(1,MonogramAudioSearch.filter(Collections.singletonList(entry),"istanbul",()->false).size());
+        } finally {Locale.setDefault(previous);}
+    }
     @Test public void indexedAudioWithoutDataStaysAsUriAndDoesNotOpenOrCopyTheLibrary() {
         ArrayList<MediaController.AudioEntry> entries=MonogramAudioSources.query(1);
         assertEquals(2,entries.size());assertEquals(0,provider.opens);assertFalse(directory(1).exists());
