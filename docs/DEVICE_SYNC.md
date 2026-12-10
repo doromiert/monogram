@@ -38,8 +38,9 @@ the existing default (visible), so they no longer stop the entire sync cycle.
   wallet engine and wraps the password with the destination's authenticated
   Keystore. A new restoration starts with a full rescan; existing native caches,
   transactions, claim-wallet approvals and payment authorizations stay local.
-  Desktop securely receives and relays capsules and lists their public metadata;
-  its existing wallet UI still has no production spending/recovery engine.
+  Desktop receives the same capsules and uses the pinned mobile engine in its
+  Money side panel, with Secret Service-backed local unlock and independent
+  scanning/signing. Funded-wallet acceptance remains pending.
 * Public Legacy/modern/PQ OMEMO device fingerprints. These are verification
   references, never private identities, prekeys, live ratchets or automatic
   trust decisions. Each client continues using its own OMEMO device.
@@ -102,3 +103,13 @@ write the library manifest and emit the Unicode emoji notification. Otherwise th
 manifest matches the paired device while the horizontal pack bar retains its old
 loaded order. Imported order now uses the same pack refresh as other pack edits;
 this refresh does not create a local user-edit revision.
+
+## Desktop Money panel update
+
+Desktop now has a source implementation of the Money side panel and a Linux
+helper built from mobile's pinned Monfluo Monero revision. It uses the existing
+encrypted `.keys` capsule/password format and restores `max_index` before scanning.
+Desktop creates/scans on its own actor and keeps quotes/approvals/journals local.
+Do not treat this as funded-wallet or remote-scan acceptance: only isolated public
+recovery/address/TLS checks and build validation are authorized in this task.
+Desktop fiat and chat claim/deposit parity gaps remain tracked in its feature ledger.
