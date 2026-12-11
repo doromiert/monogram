@@ -113,3 +113,13 @@ Desktop creates/scans on its own actor and keeps quotes/approvals/journals local
 Do not treat this as funded-wallet or remote-scan acceptance: only isolated public
 recovery/address/TLS checks and build validation are authorized in this task.
 Desktop fiat and chat claim/deposit parity gaps remain tracked in its feature ledger.
+
+Desktop Money follow-up (2026-12-11): desktop now uses the existing Android v1
+request/claim bodies and deterministic external restore compatibility section.
+Send funds an independent Legacy wallet only after native fee confirmation and
+queues its claim through encrypted chat; Request reserves a fresh subaddress.
+Desktop adds automatic selected-wallet scans, a local fiat display preference,
+and reviewed claim deposits into its selected local wallet. This changes no
+Android wire format or capsule schema. Funded cross-client settlement and live
+GUI acceptance remain unverified; desktop authorized background deposits and
+fiat preference synchronization remain tracked gaps.
