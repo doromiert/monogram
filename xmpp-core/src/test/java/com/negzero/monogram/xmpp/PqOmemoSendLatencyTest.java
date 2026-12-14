@@ -57,7 +57,9 @@ class PqOmemoSendLatencyTest {
             plain.setFrom(connection.getUser());plain.setStanzaId("warm");plain.setBody("warm");
             service.encrypt(plain);
             slow.set(true);
-            java.util.concurrent.Future<?> review=tasks.submit(() -> {try {service.discover(pair.bob.jid);}catch(Exception e){throw new RuntimeException(e);}});
+            // A normal lookup now hits the hourly cache. Exercise a real,
+            // explicitly requested refresh while the warm send runs.
+            java.util.concurrent.Future<?> review=tasks.submit(() -> {try {service.discover(pair.bob.jid,null,true);}catch(Exception e){throw new RuntimeException(e);}});
             assertTrue(entered.await(2,java.util.concurrent.TimeUnit.SECONDS));
             long start=System.nanoTime();
             java.util.concurrent.Future<org.jivesoftware.smack.packet.Message> send=tasks.submit(() -> service.encrypt(plain));
