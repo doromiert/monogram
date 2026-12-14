@@ -15,6 +15,7 @@ public final class XmppRoomMessage {
     public final MessageReactions reactions;
     public final MessageRetraction retraction;
     public final String senderFingerprint;
+    public final SenderClient senderClient;
     public final ReplyReference reply;
     public final MessageCorrection correction;
     public final boolean realSenderVerified;
@@ -28,7 +29,7 @@ public final class XmppRoomMessage {
     /** Validated XML; null absent, empty malformed. The body never defines structured options. */
     public final String pollXml;
     XmppRoomMessage withPoll(PollDefinition poll) {
-        return new XmppRoomMessage(room,sender,body,new LinkedHashMap<>(ids),outgoing,encrypted,readable,timestamp,encryption,archived,realSender,reactions,occupantId,attachment,sharing,caption,reply,correction,realSenderVerified,skippedRecipients,retraction,senderFingerprint,markup,captionMarkup,inlineEmoji,displayStickerHint,poll.xml());
+        return new XmppRoomMessage(room,sender,body,new LinkedHashMap<>(ids),outgoing,encrypted,readable,timestamp,encryption,archived,realSender,reactions,occupantId,attachment,sharing,caption,reply,correction,realSenderVerified,skippedRecipients,retraction,senderFingerprint,markup,captionMarkup,inlineEmoji,displayStickerHint,poll.xml(),senderClient);
     }
     public final Map<String,String> ids;
     public final Map<String,String> skippedRecipients;
@@ -36,7 +37,8 @@ public final class XmppRoomMessage {
     public final XmppMessage.Encryption encryption;
     public final long timestamp;
     private XmppRoomMessage(EntityBareJid room,String sender,String body,Map<String,String> ids,
-                            boolean outgoing,boolean encrypted,boolean readable,long timestamp,XmppMessage.Encryption protocol,boolean archived,String realSender,MessageReactions reactions,String occupantId,FileLink attachment,FileShare sharing,String caption,ReplyReference reply,MessageCorrection correction,boolean realSenderVerified,Map<String,String> skipped,MessageRetraction retraction,String senderFingerprint,MessageMarkup markup,MessageMarkup captionMarkup,InlineEmoji inlineEmoji,boolean displayStickerHint,String pollXml) {
+                            boolean outgoing,boolean encrypted,boolean readable,long timestamp,XmppMessage.Encryption protocol,boolean archived,String realSender,MessageReactions reactions,String occupantId,FileLink attachment,FileShare sharing,String caption,ReplyReference reply,MessageCorrection correction,boolean realSenderVerified,Map<String,String> skipped,MessageRetraction retraction,String senderFingerprint,MessageMarkup markup,MessageMarkup captionMarkup,InlineEmoji inlineEmoji,boolean displayStickerHint,String pollXml,SenderClient senderClient) {
+        this.senderClient=senderClient;
         this.pollXml=pollXml;
         this.inlineEmoji=inlineEmoji;this.markup=markup;this.captionMarkup=captionMarkup;this.retraction=retraction; this.senderFingerprint=senderFingerprint; this.skippedRecipients=Collections.unmodifiableMap(new TreeMap<>(skipped));
         this.displayStickerHint = displayStickerHint && readable && attachment != null && attachment.encrypted() && encrypted && protocol==XmppMessage.Encryption.LEGACY_OMEMO;
@@ -53,7 +55,7 @@ public final class XmppRoomMessage {
     XmppRoomMessage canonical(Map<String,String> ids,long timestamp,boolean archived,boolean outgoing,String realSender,boolean verified,String occupantId) {
         return new XmppRoomMessage(room,sender,body,new LinkedHashMap<>(ids),outgoing,encrypted,readable,timestamp,
                 encryption,archived,realSender,reactions,occupantId,attachment,sharing,caption,
-                reply,correction,verified,skippedRecipients,retraction,senderFingerprint,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml);
+                reply,correction,verified,skippedRecipients,retraction,senderFingerprint,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml,senderClient);
     }
     public static XmppRoomMessage from(Message wire,EntityBareJid room,EntityBareJid own,String nickname,
                                        String body,boolean encrypted,boolean readable) {
@@ -64,10 +66,10 @@ public final class XmppRoomMessage {
         XmppMessage.Encryption protocol=wire.hasExtension("encrypted",XmppPqOmemo.NS) ? XmppMessage.Encryption.PQ_OMEMO
             : wire.hasExtension("encrypted",XmppOmemo2.NS) ? XmppMessage.Encryption.OMEMO2
             : encrypted ? XmppMessage.Encryption.LEGACY_OMEMO : XmppMessage.Encryption.PLAIN;
-        return parse(wire,room,own,nickname,body,encrypted,readable,archiveId,archiveTime,protocol,false);
+        return parse(wire,room,own,nickname,body,encrypted,readable,archiveId,archiveTime,protocol,false,SenderClient.from(wire));
     }
     private static XmppRoomMessage parse(Message wire,EntityBareJid room,EntityBareJid own,String nickname,
-            String body,boolean encrypted,boolean readable,String archiveId,Date archiveTime,XmppMessage.Encryption protocol,boolean authenticated) {
+            String body,boolean encrypted,boolean readable,String archiveId,Date archiveTime,XmppMessage.Encryption protocol,boolean authenticated,SenderClient senderClient) {
         if (wire.getType()!=Message.Type.groupchat || wire.getFrom()==null || !room.equals(wire.getFrom().asBareJid())
                 || !wire.getFrom().hasResource() || wire.getTo()!=null && !own.equals(wire.getTo().asEntityBareJidIfPossible()) && !(archiveTime!=null && room.equals(wire.getTo().asEntityBareJidIfPossible()))) return null;
         if (encrypted && !authenticated && MessageReactions.publicLegacy(wire)) { encrypted=false; readable=true; body=null; }
@@ -133,7 +135,7 @@ public final class XmppRoomMessage {
         if (ids.isEmpty()) ids.put("local",encrypted || reactions!=null ? XmppMessage.opaqueId(wire) : UUID.randomUUID().toString());
         boolean displayStickerHint = StickerHint.from(wire, protocol==XmppMessage.Encryption.LEGACY_OMEMO, readable, attachment);
         return new XmppRoomMessage(room,wire.getFrom().toString(),body,ids,outgoing,encrypted,readable,
-                delay==null ? System.currentTimeMillis() : delay.getTime(),protocol,archiveTime!=null,real==null ? null : real.asBareJid().toString(),reactions,null,attachment,sharing,caption,reply,correction,real!=null,Collections.emptyMap(),retraction,null,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml);
+                delay==null ? System.currentTimeMillis() : delay.getTime(),protocol,archiveTime!=null,real==null ? null : real.asBareJid().toString(),reactions,null,attachment,sharing,caption,reply,correction,real!=null,Collections.emptyMap(),retraction,null,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml,senderClient);
     }
     static XmppRoomMessage protectedContent(Message outer,Message content,EntityBareJid own,String nickname,
             XmppMessage.Encryption protocol,String archiveId,Date time) throws Exception {
@@ -143,10 +145,15 @@ public final class XmppRoomMessage {
         for(org.jivesoftware.smack.packet.ExtensionElement extension:outer.getExtensions())
             if(org.jivesoftware.smackx.sid.element.StanzaIdElement.NAMESPACE.equals(extension.getNamespace())
                     || "urn:xmpp:occupant-id:0".equals(extension.getNamespace()))clear.addExtension(extension);
-        return parse(clear,outer.getFrom().asEntityBareJidIfPossible(),own,nickname,content.getBody(),true,true,archiveId,time,protocol,true);
+        return parse(clear,outer.getFrom().asEntityBareJidIfPossible(),own,nickname,content.getBody(),true,true,archiveId,time,protocol,true,SenderClient.from(outer));
+    }
+    XmppRoomMessage withSenderClient(SenderClient client) {
+        return new XmppRoomMessage(room,sender,body,new LinkedHashMap<>(ids),outgoing,encrypted,readable,timestamp,
+                encryption,archived,realSender,reactions,occupantId,attachment,sharing,caption,reply,correction,realSenderVerified,
+                skippedRecipients,retraction,senderFingerprint,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml,client);
     }
     public XmppRoomMessage withDisplayStickerHint(boolean value) {
-        return new XmppRoomMessage(room,sender,body,new LinkedHashMap<>(ids),outgoing,encrypted,readable,timestamp,encryption,archived,realSender,reactions,occupantId,attachment,sharing,caption,reply,correction,realSenderVerified,skippedRecipients,retraction,senderFingerprint,markup,captionMarkup,inlineEmoji,value,pollXml);
+        return new XmppRoomMessage(room,sender,body,new LinkedHashMap<>(ids),outgoing,encrypted,readable,timestamp,encryption,archived,realSender,reactions,occupantId,attachment,sharing,caption,reply,correction,realSenderVerified,skippedRecipients,retraction,senderFingerprint,markup,captionMarkup,inlineEmoji,value,pollXml,senderClient);
     }
     public XmppRoomMessage withInlineEmoji(InlineEmoji value) {
         if(value==null) return this;
@@ -158,7 +165,7 @@ public final class XmppRoomMessage {
         MessageMarkup localMarkup=outgoing && encryption==XmppMessage.Encryption.LEGACY_OMEMO && markup!=null ? markup.preservingBody() : markup;
         return new XmppRoomMessage(room,sender,body,new LinkedHashMap<>(ids),outgoing,encrypted,readable,timestamp,
                 encryption,archived,realSender,reactions,occupantId,attachment,sharing,caption,
-                reply,correction,realSenderVerified,skippedRecipients,retraction,senderFingerprint,localMarkup,captionMarkup,full,displayStickerHint,pollXml);
+                reply,correction,realSenderVerified,skippedRecipients,retraction,senderFingerprint,localMarkup,captionMarkup,full,displayStickerHint,pollXml,senderClient);
     }
     public XmppRoomMessage withMarkup(MessageMarkup value) {
         if(value==null) return this;
@@ -181,23 +188,23 @@ public final class XmppRoomMessage {
             captionValue=full.slice(start,start+caption.codePointCount(0,caption.length()));
         }
         return new XmppRoomMessage(room,sender,body,new LinkedHashMap<>(ids),outgoing,encrypted,readable,timestamp,
-                encryption,archived,realSender,reactions,occupantId,attachment,sharing,caption,reply,correction,realSenderVerified,skippedRecipients,retraction,senderFingerprint,full,captionValue,inlineEmoji,displayStickerHint,pollXml);
+                encryption,archived,realSender,reactions,occupantId,attachment,sharing,caption,reply,correction,realSenderVerified,skippedRecipients,retraction,senderFingerprint,full,captionValue,inlineEmoji,displayStickerHint,pollXml,senderClient);
     }
     public XmppRoomMessage withSenderFingerprint(String fingerprint) {
         return new XmppRoomMessage(room,sender,body,new LinkedHashMap<>(ids),outgoing,encrypted,readable,timestamp,
-                encryption,archived,realSender,reactions,occupantId,attachment,sharing,caption,reply,correction,realSenderVerified,skippedRecipients,retraction,fingerprint,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml);
+                encryption,archived,realSender,reactions,occupantId,attachment,sharing,caption,reply,correction,realSenderVerified,skippedRecipients,retraction,fingerprint,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml,senderClient);
     }
     XmppRoomMessage identified(String real,EntityBareJid own) {
         return new XmppRoomMessage(room,sender,body,new LinkedHashMap<>(ids),own.toString().equals(real),encrypted,readable,
-                timestamp,encryption,archived,real,reactions,occupantId,attachment,sharing,caption,reply,correction,true,skippedRecipients,retraction,senderFingerprint,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml);
+                timestamp,encryption,archived,real,reactions,occupantId,attachment,sharing,caption,reply,correction,true,skippedRecipients,retraction,senderFingerprint,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml,senderClient);
     }
     XmppRoomMessage withOccupantId(String id) {
         return new XmppRoomMessage(room,sender,body,new LinkedHashMap<>(ids),outgoing,encrypted,readable,timestamp,
-                encryption,archived,realSender,reactions,id,attachment,sharing,caption,reply,correction,realSenderVerified,skippedRecipients,retraction,senderFingerprint,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml);
+                encryption,archived,realSender,reactions,id,attachment,sharing,caption,reply,correction,realSenderVerified,skippedRecipients,retraction,senderFingerprint,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml,senderClient);
     }
     XmppRoomMessage withSkippedRecipients(Map<String,String> skipped) {
         return new XmppRoomMessage(room,sender,body,new LinkedHashMap<>(ids),outgoing,encrypted,readable,timestamp,
-                encryption,archived,realSender,reactions,occupantId,attachment,sharing,caption,reply,correction,realSenderVerified,skipped,retraction,senderFingerprint,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml);
+                encryption,archived,realSender,reactions,occupantId,attachment,sharing,caption,reply,correction,realSenderVerified,skipped,retraction,senderFingerprint,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml,senderClient);
     }
     static XmppRoomMessage sentReactions(EntityBareJid room,EntityBareJid own,String nickname,String id,MessageReactions reactions) throws Exception {
         Message message=new Message(own,Message.Type.groupchat);

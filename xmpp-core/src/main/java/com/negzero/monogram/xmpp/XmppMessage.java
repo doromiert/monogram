@@ -32,13 +32,15 @@ public final class XmppMessage {
     public final MessageReactions reactions;
     public final MessageRetraction retraction;
     public final String senderFingerprint;
+    public final SenderClient senderClient;
     public final String markableId;
     public final boolean encrypted, readable, outgoing, archived;
     public final Encryption encryption;
     public final long timestamp;
 
     private XmppMessage(EntityBareJid peer, String sender, Map<String, String> ids, String body, Encryption encryption,
-                        boolean readable, boolean outgoing, boolean archived, long timestamp, FileLink attachment, ReplyReference reply, MessageCorrection correction, FileShare sharing, String caption, MessageReactions reactions, MessageRetraction retraction, String senderFingerprint, String markableId, MessageMarkup markup, MessageMarkup captionMarkup, InlineEmoji inlineEmoji,boolean displayStickerHint,String pollXml) {
+                        boolean readable, boolean outgoing, boolean archived, long timestamp, FileLink attachment, ReplyReference reply, MessageCorrection correction, FileShare sharing, String caption, MessageReactions reactions, MessageRetraction retraction, String senderFingerprint, String markableId, MessageMarkup markup, MessageMarkup captionMarkup, InlineEmoji inlineEmoji,boolean displayStickerHint,String pollXml,SenderClient senderClient) {
+        this.senderClient=senderClient;
         this.pollXml=pollXml;
         this.peer = peer; this.sender = sender; this.ids = Collections.unmodifiableMap(ids); this.body = body;
         this.encryption = encryption; this.encrypted = encryption != Encryption.PLAIN;
@@ -83,18 +85,18 @@ public final class XmppMessage {
         if (message == null) return null;
         Map<String,String> ids = new LinkedHashMap<>(message.ids); if (digest != null) ids.put("pq-cipher",digest);
         return new XmppMessage(message.peer,message.sender,ids,message.body,Encryption.PQ_OMEMO,message.readable,message.outgoing,message.archived,message.timestamp,
-                message.attachment,message.reply,message.correction,message.sharing,message.caption,message.reactions,message.retraction,fingerprint,message.markableId,message.markup,message.captionMarkup,message.inlineEmoji,false,message.pollXml);
+                message.attachment,message.reply,message.correction,message.sharing,message.caption,message.reactions,message.retraction,fingerprint,message.markableId,message.markup,message.captionMarkup,message.inlineEmoji,false,message.pollXml,message.senderClient);
     }
     XmppMessage withAliases(Map<String,String> aliases) { return canonical(aliases,timestamp,archived,markableId); }
     /** Outgoing models are labelled only after the chosen protocol's send operation succeeds. */
     public XmppMessage sentWithProtocol(Encryption protocol) {
         if (!outgoing || protocol == null || (protocol != Encryption.PLAIN) != encrypted) throw new IllegalArgumentException("Outgoing encryption mismatch");
         return new XmppMessage(peer,sender,new LinkedHashMap<>(ids),body,protocol,readable,outgoing,archived,timestamp,
-                attachment,reply,correction,sharing,caption,reactions,retraction,senderFingerprint,markableId,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml);
+                attachment,reply,correction,sharing,caption,reactions,retraction,senderFingerprint,markableId,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml,senderClient);
     }
     XmppMessage canonical(Map<String,String> ids,long timestamp,boolean archived,String markableId) {
         return new XmppMessage(peer,sender,new LinkedHashMap<>(ids),body,encryption,readable,outgoing,archived,timestamp,
-                attachment,reply,correction,sharing,caption,reactions,retraction,senderFingerprint,markableId,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml);
+                attachment,reply,correction,sharing,caption,reactions,retraction,senderFingerprint,markableId,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml,senderClient);
     }
     XmppMessage archived(String archiveId,Date time) {
         if(archiveId==null && time==null) return this;
@@ -183,21 +185,25 @@ public final class XmppMessage {
         Date delay = archiveTime != null ? archiveTime : DelayInformationManager.getDelayTimestamp(message);
         return new XmppMessage(peer, message.getFrom().toString(), ids, body, encryption, readable, outgoing, archiveId != null,
                 delay == null ? System.currentTimeMillis() : delay.getTime(), attachment, reply, content == null ? null : MessageCorrection.from(content), sharing, caption, reactions, retraction, null,
-                !outgoing && reactions==null && retraction==null ? MessageReceipt.markableId(message) : null,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml);
+                !outgoing && reactions==null && retraction==null ? MessageReceipt.markableId(message) : null,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml,SenderClient.from(message));
     }
 
+    public XmppMessage withSenderClient(SenderClient client) {
+        return new XmppMessage(peer,sender,new LinkedHashMap<>(ids),body,encryption,readable,outgoing,archived,timestamp,
+                attachment,reply,correction,sharing,caption,reactions,retraction,senderFingerprint,markableId,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml,client);
+    }
     public XmppMessage withSenderFingerprint(String fingerprint) {
         return new XmppMessage(peer,sender,new LinkedHashMap<>(ids),body,encryption,readable,outgoing,archived,timestamp,
-                attachment,reply,correction,sharing,caption,reactions,retraction,fingerprint,markableId,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml);
+                attachment,reply,correction,sharing,caption,reactions,retraction,fingerprint,markableId,markup,captionMarkup,inlineEmoji,displayStickerHint,pollXml,senderClient);
     }
     public XmppMessage withForwarding(ForwardedContent forward) {
         if(forward==null) return this;
         String attributed=ForwardedContent.of(forward.name,forward.date,body).wireBody();
         return new XmppMessage(peer,sender,new LinkedHashMap<>(ids),attributed,encryption,readable,outgoing,archived,timestamp,
-                attachment,reply,correction,sharing,caption,reactions,retraction,senderFingerprint,markableId,null,captionMarkup,inlineEmoji,displayStickerHint,pollXml);
+                attachment,reply,correction,sharing,caption,reactions,retraction,senderFingerprint,markableId,null,captionMarkup,inlineEmoji,displayStickerHint,pollXml,senderClient);
     }
     public XmppMessage withDisplayStickerHint(boolean value) {
-        return new XmppMessage(peer,sender,new LinkedHashMap<>(ids),body,encryption,readable,outgoing,archived,timestamp,attachment,reply,correction,sharing,caption,reactions,retraction,senderFingerprint,markableId,markup,captionMarkup,inlineEmoji,value,pollXml);
+        return new XmppMessage(peer,sender,new LinkedHashMap<>(ids),body,encryption,readable,outgoing,archived,timestamp,attachment,reply,correction,sharing,caption,reactions,retraction,senderFingerprint,markableId,markup,captionMarkup,inlineEmoji,value,pollXml,senderClient);
     }
     public XmppMessage withInlineEmoji(InlineEmoji value) {
         if(value==null) return this;
@@ -208,7 +214,7 @@ public final class XmppMessage {
         }
         MessageMarkup localMarkup=outgoing && encryption==Encryption.LEGACY_OMEMO && markup!=null ? markup.preservingBody() : markup;
         return new XmppMessage(peer,sender,new LinkedHashMap<>(ids),body,encryption,readable,outgoing,archived,timestamp,
-                attachment,reply,correction,sharing,caption,reactions,retraction,senderFingerprint,markableId,localMarkup,captionMarkup,full,displayStickerHint,pollXml);
+                attachment,reply,correction,sharing,caption,reactions,retraction,senderFingerprint,markableId,localMarkup,captionMarkup,full,displayStickerHint,pollXml,senderClient);
     }
     public XmppMessage withMarkup(MessageMarkup value) {
         if(value==null) return this;
@@ -232,7 +238,7 @@ public final class XmppMessage {
         }
         return new XmppMessage(peer,sender,new LinkedHashMap<>(ids),body,encryption,readable,outgoing,archived,timestamp,
                 attachment,reply,correction,sharing,caption,reactions,retraction,senderFingerprint,markableId,full,
-                captionValue,inlineEmoji,displayStickerHint,pollXml);
+                captionValue,inlineEmoji,displayStickerHint,pollXml,senderClient);
     }
     static String opaqueId(Message message) {
         try {

@@ -80,7 +80,7 @@ public class MonogramAttachmentCacheTest {
             store.getWritableDatabase().execSQL("DROP TABLE sticker_uploads");store.getWritableDatabase().setVersion(39);
         }
         try(MonogramStore store=new MonogramStore(context,database)) {
-            assertEquals(40,store.getReadableDatabase().getVersion());assertEquals("bob@example.org",store.jid(peer));
+            assertEquals(MonogramStore.SCHEMA_VERSION,store.getReadableDatabase().getVersion());assertEquals("bob@example.org",store.jid(peer));
             store.uploadedSticker("alice/bob/true","a".repeat(64),FileLink.parse("https://files.example.org/sticker"),3);
             assertNotNull(store.uploadedSticker("alice/bob/true","a".repeat(64),3));
         } finally {context.deleteDatabase(database);}

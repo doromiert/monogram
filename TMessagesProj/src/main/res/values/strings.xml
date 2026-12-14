@@ -11653,6 +11653,9 @@
     <string name="MonogramDetailsEditedDate">Edited</string>
     <string name="MonogramDetailsSender">Sender</string>
     <string name="MonogramDetailsAddress">Conversation address</string>
+    <string name="MonogramDetailsClient">Sending app (self-reported)</string>
+    <string name="MonogramDetailsDevice">Device number</string>
+    <string name="MonogramDetailsOS">Operating system</string>
     <string name="MonogramDetailsEncryption">Encryption</string>
     <string name="MonogramDetailsMime">MIME type</string>
     <string name="MonogramDetailsFileName">File name</string>

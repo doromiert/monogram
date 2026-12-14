@@ -42,12 +42,31 @@ final class MonogramBackupDatabase {
         validateScope(actual,scope);
         Map<String,String> compatible=new TreeMap<>(expected);compatible.remove("table:retired_records");
         boolean legacyV1=scope==Scope.LEGACY && staged.getVersion()==1 && target.getVersion()==MonogramLegacyOmemoStore.VERSION && actual.equals(compatible);
-        if(!legacyV1 && (staged.getVersion()!=target.getVersion() || !actual.equals(expected))) throw new IOException("Backup database schema does not match this app version.");
+        // v41 only appends a nullable diagnostics field. An exact v40 backup can be
+        // copied by column name into an empty v41 store, leaving that field null.
+        boolean historyV40=false;
+        if(scope==Scope.HISTORY && staged.getVersion()==40 && target.getVersion()==41) {
+            Map<String,String> prior=new TreeMap<>(expected);
+            String messages=prior.get("table:messages");
+            if(messages!=null && messages.contains(", sender_client TEXT")) {
+                prior.put("table:messages",messages.replace(", sender_client TEXT",""));
+                historyV40=actual.equals(prior);
+            }
+        }
+        if(!legacyV1 && !historyV40 && (staged.getVersion()!=target.getVersion() || !actual.equals(expected))) throw new IOException("Backup database schema does not match this app version.");
         try(Cursor check=staged.rawQuery("PRAGMA quick_check",null)) {
             if(!check.moveToFirst() || !"ok".equals(check.getString(0)) || check.moveToNext()) throw new IOException("Backup database failed its integrity check.");
         }
         target.beginTransaction();
         try {
+            // A fresh history store seeds a single random emoji namespace. Replace
+            // that seed only when the backup supplies its own and every other table
+            // is empty. A refused restore rolls back the entire transaction.
+            if(scope==Scope.HISTORY && expected.containsKey("table:inline_emoji_state")) {
+                try(Cursor seed=staged.rawQuery("SELECT 1 FROM inline_emoji_state WHERE id=1",null)) {
+                    if(seed.moveToFirst()) target.delete("inline_emoji_state","id=1",null);
+                }
+            }
             for(String key:expected.keySet()) if(key.startsWith("table:")) {
                 try(Cursor rows=target.rawQuery("SELECT 1 FROM "+quote(key.substring(6))+" LIMIT 1",null)) {
                     if(rows.moveToFirst()) throw new IOException("Restore destination must be empty; existing messages and keys were preserved.");

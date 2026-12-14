@@ -797,6 +797,7 @@ public final class XmppRooms implements AutoCloseable {
         if(markup!=null) sent=sent.withMarkup(markup);
         if(inline!=null) sent=sent.withInlineEmoji(inline);
         sent=sent.withSenderFingerprint(encrypted ? omemo.getOwnFingerprint().toString() : null);
+        if(legacySession!=null) sent=sent.withSenderClient(legacySession.addClient(message,sent.encryption));
         if(mixed)connection.sendStanza(message);
         else {chatStates.decorate(message);chat.sendMessage(message);chatStates.sent(message);}
         return sent.withSkippedRecipients(skipped);
@@ -857,6 +858,7 @@ public final class XmppRooms implements AutoCloseable {
         if(!members(jid).equals(before) || !chat.isJoined())throw new OmemoSendException(OmemoSendException.Reason.ROOM_CHANGED);
         wire.addExtension(new OriginIdElement(id));
         if(poll!=null)wire.addExtension(StandardExtensionElement.builder("store","urn:xmpp:hints").build());
+        legacySession.addClient(wire,XmppMessage.Encryption.PQ_OMEMO);
         Message echo=wire.clone();echo.setFrom(JidCreate.entityFullFrom(jid+"/"+state.nickname));echo.setTo(own);
         XmppRoomMessage sent=XmppRoomMessage.protectedContent(echo,clear,own,state.nickname,XmppMessage.Encryption.PQ_OMEMO,null,null);
         if(sent==null)throw new IllegalStateException("Invalid protected room content");

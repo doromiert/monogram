@@ -56,6 +56,9 @@ public final class MonogramMessageInfo {
         add(result,R.drawable.msg_user_search,R.string.MonogramDetailsSender,metadata.get("sender"));
         add(result,R.drawable.msg_message,R.string.MonogramDetailsAddress,metadata.get("peer"));
         add(result,R.drawable.msg_secret,R.string.MonogramDetailsEncryption,metadata.get("encryption"));
+        add(result,R.drawable.menu_devices,R.string.MonogramDetailsClient,metadata.get("client"));
+        add(result,R.drawable.menu_devices,R.string.MonogramDetailsDevice,metadata.get("device"));
+        add(result,R.drawable.menu_devices,R.string.MonogramDetailsOS,metadata.get("os"));
         String failure=metadata.get("failure");
         if(failure!=null && !failure.isEmpty())result.add(new Entry(R.drawable.msg_info,"Failure details",failure,Entry.OPEN_DETAILS,null));
         for(Map.Entry<String,String> id:metadata.entrySet()) if(id.getKey().startsWith("id:"))

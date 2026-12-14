@@ -143,6 +143,26 @@ public final class XmppSession implements AutoCloseable {
     private final OmemoManager omemo;
     private final XmppLegacyDiscovery legacyDiscovery;
     private final IdentityTrust trust;
+    private volatile SenderClient senderClient;
+    public void setMobileClient(String version,String release) {
+        senderClient=SenderClient.mobile(version,release,ownDeviceId());
+    }
+    public SenderClient localClient(XmppMessage.Encryption protocol) {
+        SenderClient client=senderClient;
+        if(client==null) return null;
+        if(protocol==XmppMessage.Encryption.OMEMO2) return modern==null ? null : client.withDevice(modern.device.id);
+        if(protocol==XmppMessage.Encryption.PQ_OMEMO) {
+            XmppPqOmemo engine=pq;
+            return engine==null ? null : client.withDevice(engine.device.id);
+        }
+        return client;
+    }
+    SenderClient addClient(Message wire,XmppMessage.Encryption protocol) {
+        SenderClient client=localClient(protocol);
+        if(client!=null) client.addTo(wire);
+        return client;
+    }
+
     private final XmppOmemo2 modern;
     private volatile XmppPqOmemo pq;
     private volatile java.util.function.Predicate<String> blindTrustPolicy = peer -> false;
@@ -267,6 +287,7 @@ public final class XmppSession implements AutoCloseable {
         FileShare.initialize();
         MessageMarkup.initialize();
         org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(connection).addFeature("urn:xmpp:forward:0");
+        org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(connection).addFeature(SenderClient.NS);
         org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(connection).addFeature(LegacyInline.NAMESPACE);
         org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(connection).addFeature(EmojiMarkup.NAMESPACE);
         org.jivesoftware.smackx.disco.ServiceDiscoveryManager.getInstanceFor(connection).addFeature(MessageMarkup.NAMESPACE);
@@ -1110,6 +1131,7 @@ public final class XmppSession implements AutoCloseable {
         poll.addTo(wire,accompanying,fallback,reply);if(correction!=null)correction.addTo(wire);
         wire.addExtension(new OriginIdElement(id));wire.addExtension(StandardExtensionElement.builder("store","urn:xmpp:hints").build());
         wire.addExtension(StandardExtensionElement.builder("markable",MessageReceipt.MARKERS).build());
+        addClient(wire,XmppMessage.Encryption.PLAIN);
         DeliveryReceiptManager.addDeliveryReceiptRequest(wire);chatStates.decorate(wire);connection.sendStanza(wire);chatStates.sent(wire);return id;
     }
     public String correct(String jid, String body, XmppMessage.Encryption encryption, ReplyReference reply, MessageCorrection correction) throws Exception {
@@ -1242,6 +1264,7 @@ public final class XmppSession implements AutoCloseable {
         if(retraction!=null || poll!=null) wire.addExtension(StandardExtensionElement.builder("store","urn:xmpp:hints").build());
         wire.addExtension(new OriginIdElement(id)); DeliveryReceiptManager.addDeliveryReceiptRequest(wire); chatStates.decorate(wire);
         if (retraction == null) wire.addExtension(StandardExtensionElement.builder("markable", MessageReceipt.MARKERS).build());
+        if(retraction==null) addClient(wire,protocol);
         connection.sendStanza(wire); chatStates.sent(wire); return id;
     }
     private String send(String jid, String body, boolean encrypted, boolean attachment, ReplyReference reply, MessageCorrection correction, FileShare sharing) throws Exception {
@@ -1302,6 +1325,7 @@ public final class XmppSession implements AutoCloseable {
         message.addExtension(new OriginIdElement(id));
         DeliveryReceiptManager.addDeliveryReceiptRequest(message);
         if (retraction == null) message.addExtension(StandardExtensionElement.builder("markable", MessageReceipt.MARKERS).build());
+        if(retraction==null) addClient(message,encrypted ? XmppMessage.Encryption.LEGACY_OMEMO : XmppMessage.Encryption.PLAIN);
         chatStates.decorate(message);
         connection.sendStanza(message);
         chatStates.sent(message);

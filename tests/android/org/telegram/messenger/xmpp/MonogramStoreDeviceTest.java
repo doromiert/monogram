@@ -21,6 +21,8 @@ public final class MonogramStoreDeviceTest {
     }
     static void legacyRoomDescription(SQLiteDatabase db) {
         // Remove newer tables/triggers before ALTER TABLE validates the historical schema.
+        db.execSQL("DROP TABLE IF EXISTS saved_message_tags");
+        db.execSQL("DROP TABLE IF EXISTS saved_tag_names");
         db.execSQL("DROP TABLE IF EXISTS call_events");
         db.execSQL("DROP TRIGGER IF EXISTS clear_message_formatting");
         db.execSQL("DROP TRIGGER IF EXISTS delete_message_formatting");

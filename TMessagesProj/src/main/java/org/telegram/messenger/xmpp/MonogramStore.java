@@ -35,7 +35,8 @@ final class MonogramStore extends SQLiteOpenHelper {
     private final java.util.Map<Long,java.util.Map<Long,String>> mentionNamesCache=new java.util.HashMap<>();
     private final java.util.Map<Long, com.negzero.monogram.xmpp.XmppProfile> profileCache = new java.util.HashMap<>();
     MonogramStore(int account) { this(ApplicationLoader.applicationContext, "monogram-" + account + ".db");this.account=account; }
-    MonogramStore(Context context, String name) { super(context, name, null, 40); storeContext = context; database = new java.io.File(name).getName(); }
+    static final int SCHEMA_VERSION=41;
+    MonogramStore(Context context, String name) { super(context, name, null, SCHEMA_VERSION); storeContext = context; database = new java.io.File(name).getName(); }
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE peers (id INTEGER PRIMARY KEY AUTOINCREMENT, jid TEXT NOT NULL UNIQUE)");
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, peer INTEGER NOT NULL, stanza TEXT NOT NULL, body TEXT NOT NULL, encrypted INTEGER NOT NULL, outgoing INTEGER NOT NULL, time INTEGER NOT NULL, UNIQUE(peer,stanza,outgoing))");
@@ -50,7 +51,7 @@ final class MonogramStore extends SQLiteOpenHelper {
         addLocalNames(db);
         addStickerHints(db);
         addLinkPreviews(db);
-        MonogramSavedTags.create(db);addForwardedMetadata(db);MonogramLegacyCaptions.create(db);addRosterContacts(db);addMixChannels(db);addMessageFailures(db);addReplyLookupIndex(db);addFastMessageLookups(db);addStickerUploads(db);
+        MonogramSavedTags.create(db);addForwardedMetadata(db);MonogramLegacyCaptions.create(db);addRosterContacts(db);addMixChannels(db);addMessageFailures(db);addReplyLookupIndex(db);addFastMessageLookups(db);addStickerUploads(db);addSenderClient(db);
     }
     synchronized boolean linkLegacyCaption(int parent,int companion,boolean placeholder) {
         return MonogramLegacyCaptions.link(getWritableDatabase(),parent,companion,placeholder);
@@ -202,7 +203,7 @@ final class MonogramStore extends SQLiteOpenHelper {
     }
     private static int namespace(XmppMessage message) { return message.encryption.ordinal() >= 2 ? message.encryption.ordinal() : 0; }
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        if (newVersion != 40 || oldVersion < 1 || oldVersion > 39) throw new IllegalStateException("Unknown database migration");
+        if (newVersion != SCHEMA_VERSION || oldVersion < 1 || oldVersion >= SCHEMA_VERSION) throw new IllegalStateException("Unknown database migration");
         if (oldVersion == 1) addMessageMetadata(db);
         else if (oldVersion == 2) db.execSQL("UPDATE message_ids SET kind='legacy-stanza' WHERE kind='stanza'");
         if (oldVersion < 4) addAttachments(db);
@@ -241,6 +242,13 @@ final class MonogramStore extends SQLiteOpenHelper {
         if(oldVersion<38)addReplyLookupIndex(db);
         if(oldVersion<39)addFastMessageLookups(db);
         if(oldVersion<40)addStickerUploads(db);
+        if(oldVersion<41)addSenderClient(db);
+    }
+    private static void addSenderClient(SQLiteDatabase db) {
+        try(Cursor columns=db.rawQuery("PRAGMA table_info(messages)",null)) {
+            while(columns.moveToNext()) if("sender_client".equals(columns.getString(1))) return;
+        }
+        db.execSQL("ALTER TABLE messages ADD COLUMN sender_client TEXT");
     }
     private static void addStickerUploads(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE IF NOT EXISTS sticker_uploads(scope TEXT NOT NULL,hash TEXT NOT NULL,url TEXT NOT NULL,size INTEGER NOT NULL,used INTEGER NOT NULL,PRIMARY KEY(scope,hash))");
@@ -748,6 +756,7 @@ final class MonogramStore extends SQLiteOpenHelper {
             values.put("encrypted",message.encrypted); values.put("encryption",message.encryption.ordinal()); values.put("readable",message.readable);
             long seconds=message.timestamp/1000; if(seconds<0 || seconds>Integer.MAX_VALUE) throw new IllegalArgumentException("Unsupported date");
             values.put("time",seconds); values.put("time_ms",message.timestamp);
+            if(message.senderClient!=null) values.put("sender_client",message.senderClient.stored());
             int id=existing; boolean changed=false;
             if (existing==0) {
                 values.put("peer",dialog); values.put("stanza",UUID.randomUUID().toString()); values.put("outgoing",message.outgoing);
@@ -1079,6 +1088,7 @@ final class MonogramStore extends SQLiteOpenHelper {
             long seconds = message.timestamp / 1000;
             if (seconds < 0 || seconds > Integer.MAX_VALUE) throw new IllegalArgumentException("Unsupported message date");
             values.put("time", (int) seconds); values.put("time_ms", message.timestamp);
+            if(message.senderClient!=null) values.put("sender_client",message.senderClient.stored());
             boolean changed = existing == 0;
             int id = existing;
             if (existing == 0) {
@@ -1754,6 +1764,14 @@ final class MonogramStore extends SQLiteOpenHelper {
         java.util.LinkedHashMap<String,String> result=new java.util.LinkedHashMap<>();
         TLRPC.Message message=getMessage(id,self);
         result.put("peer",jid(org.telegram.messenger.DialogObject.getPeerDialogId(message.peer_id)));
+        try(Cursor cursor=getReadableDatabase().rawQuery("SELECT sender_client FROM messages WHERE id=?",new String[]{Integer.toString(id)})) {
+            com.negzero.monogram.xmpp.SenderClient client=cursor.moveToFirst() ? com.negzero.monogram.xmpp.SenderClient.restore(cursor.getString(0)) : null;
+            if(client!=null) {
+                result.put("client","Monogram "+("desktop".equals(client.platform)?"Desktop":"Mobile")+" "+client.version);
+                if(client.device>0) result.put("device",Integer.toString(client.device));
+                result.put("os",client.os);
+            }
+        }
         int mode=encryptionOf(id);
         result.put("encryption",mode==0 ? "Plaintext" : mode==3 ? "PQ OMEMO (experimental)" : mode==2 ? "OMEMO 2" : "OMEMO");
         try(Cursor cursor=getReadableDatabase().rawQuery("SELECT sender FROM message_senders WHERE message=? ORDER BY instr(sender,'/') DESC LIMIT 1",new String[]{Integer.toString(id)})) {

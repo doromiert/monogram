@@ -850,6 +850,7 @@ public final class MonogramController {
             try { connecting.configurePq(pqStore.factory(details.jid.toString())); }
             catch (Exception unavailable) { org.telegram.messenger.FileLog.e(unavailable); }
         }
+        connecting.setMobileClient(org.telegram.messenger.BuildVars.BUILD_VERSION_STRING,android.os.Build.VERSION.RELEASE);
         connecting.contacts.restoreAllowedContacts(preferences.getStringSet("contact-access-allow-"+details.jid,java.util.Collections.emptySet()));
         connecting.setBlindTrustPolicy(address->details.jid.toString().equals(accountJid())
                 && blindlyTrustAddress(address));
@@ -3380,7 +3381,7 @@ public final class MonogramController {
                             String stanza=encrypted && !modern ? expected.sendFile(peer,link,true,reply,displayStickerHint,captionMarkup.spoiler) : expected.sendFile(peer,sharing,captionMarkup.body,reply,captionMarkup,mode);
                             XmppMessage message=encrypted && !modern ? XmppMessage.sentFile(expected.connection().getUser(),peer,stanza,link,true,reply).withMarkup(MessageMarkup.body(link.wireUrl).withSpoiler(captionMarkup.spoiler))
                                     : XmppMessage.sentFile(expected.connection().getUser(),peer,stanza,sharing,captionMarkup.body,reply).withMarkup(captionMarkup);
-                            message=message.sentWithProtocol(mode).withSenderFingerprint(fingerprint).withDisplayStickerHint(displayStickerHint);
+                            message=message.sentWithProtocol(mode).withSenderFingerprint(fingerprint).withDisplayStickerHint(displayStickerHint).withSenderClient(expected.localClient(mode));
                             id=store.save(message); timestamp=message.timestamp; caption=message.caption;
                         }
                         if(encrypted && !modern) store.forwarded(id,forwardedFile);
@@ -5028,7 +5029,8 @@ public final class MonogramController {
                         : expected.correctFile(store.jid(peer),target.sharing,markup.body,mode,target.reply,target.correction,markup);
                 XmppMessage message=closedPoll!=null ? XmppMessage.sentPoll(expected.connection().getUser(),store.jid(peer),stanza,closedPoll,edit.message,true,mode,target.reply,target.correction) : target.sharing==null ? XmppMessage.sent(expected.connection().getUser(),store.jid(peer),stanza,markup.body,mode,target.reply,target.correction)
                         : XmppMessage.sentFile(expected.connection().getUser(),store.jid(peer),stanza,target.sharing,markup.body,target.reply,target.correction);
-                saved=store.save((closedPoll==null?message.withMarkup(markup).withInlineEmoji(inline):message).withSenderFingerprint(fingerprint));
+                saved=store.save((closedPoll==null?message.withMarkup(markup).withInlineEmoji(inline):message)
+                        .withSenderFingerprint(fingerprint).withSenderClient(expected.localClient(mode)));
             }
             MonogramStore.CorrectionChanges corrections = store.reconcileCorrections(peer, java.util.Collections.singleton(saved));
             refreshReplies(peer, corrections.edited);
@@ -5075,7 +5077,7 @@ public final class MonogramController {
             XmppSession expected=session(); String fingerprint=expected.senderFingerprint(mode);
             String stanza = poll!=null ? expected.sendPoll(store.jid(peer),poll,send.message,true,mode,reply,null) : expected.send(store.jid(peer), markup.body, mode, reply, markup,inline);
             XmppMessage message = (poll!=null ? XmppMessage.sentPoll(expected.connection().getUser(),store.jid(peer),stanza,poll,send.message,true,mode,reply,null) : XmppMessage.sent(expected.connection().getUser(), store.jid(peer), stanza, markup.body, mode, reply,null).withMarkup(markup).withInlineEmoji(inline)).withSenderFingerprint(fingerprint);
-            int date = (int) (message.timestamp / 1000); int id = store.save(message);
+            int date = (int) (message.timestamp / 1000); int id = store.save(message.withSenderClient(expected.localClient(mode)));
             refreshReplies(peer);
             TLRPC.TL_updateShortSentMessage result = new TLRPC.TL_updateShortSentMessage();
             result.id = id; result.date = date; result.out = true; result.pts_count = 1;

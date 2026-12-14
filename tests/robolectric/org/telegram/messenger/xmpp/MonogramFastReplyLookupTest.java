@@ -27,7 +27,7 @@ public class MonogramFastReplyLookupTest {
             db.setVersion(38);
         }
         try(MonogramStore store=new MonogramStore(context,name)) {
-            SQLiteDatabase db=store.getReadableDatabase();assertEquals(39,db.getVersion());
+            SQLiteDatabase db=store.getReadableDatabase();assertEquals(MonogramStore.SCHEMA_VERSION,db.getVersion());
             try(Cursor row=db.rawQuery("SELECT reply_id FROM message_ids WHERE kind='stanza'",null)) {assertTrue(row.moveToFirst());assertEquals("original",row.getString(0));}
             try(Cursor row=db.rawQuery("SELECT reply_id FROM message_ids WHERE kind='origin'",null)) {assertTrue(row.moveToFirst());assertTrue(row.isNull(0));}
             try(Cursor plan=db.rawQuery("EXPLAIN QUERY PLAN SELECT message FROM message_ids WHERE peer=2 AND kind='stanza' AND reply_id='original'",null)) {
