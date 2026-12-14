@@ -165,6 +165,8 @@ public final class XmppSession implements AutoCloseable {
 
     private final XmppOmemo2 modern;
     private volatile XmppPqOmemo pq;
+    private volatile PqOmemoRecords.Factory pqRecords;
+    private final OmemoPublication publication = new OmemoPublication();
     private volatile java.util.function.Predicate<String> blindTrustPolicy = peer -> false;
     private volatile Exception pqFailure;
     private final String configuredJid;
@@ -368,7 +370,8 @@ public final class XmppSession implements AutoCloseable {
                 long generation = beginModernSetup();
                 org.jivesoftware.smack.util.Async.go(() -> {
                     try {
-                        if (!resumed) enableFeatures();
+                        if (!resumed) enableFeatures(generation);
+                        else publication.resume(() -> currentLogin(generation));
                         finishModernSetup(generation);
                         if (!closed && lifecycle.get() == generation && connection.isAuthenticated()) listener.reconnected(resumed);
                     } catch (Exception failed) {
@@ -558,7 +561,7 @@ public final class XmppSession implements AutoCloseable {
             Exception failed=null;
             long revision;
             synchronized(modernInboxLock) { revision=incomingAccepted; }
-            try { if (!setupOverflow && modernAvailable()) received = modern.receive(stanza); }
+            try { if (!setupOverflow && modern != null) received = modern.receive(stanza); }
             catch (Omemo2IncomingJournal.FullException full) {
                 boolean recover;
                 synchronized(modernInboxLock) {
@@ -596,7 +599,7 @@ public final class XmppSession implements AutoCloseable {
     private void decryptPq(IncomingModern incoming,boolean setupOverflow) {
         Message stanza = incoming.stanza;
         try {
-            if (setupOverflow || !pqAvailable()) throw new IllegalStateException("Experimental PQ OMEMO is not ready");
+            if (setupOverflow || pq == null) throw new IllegalStateException("OMEMO2 key store is unavailable");
             if(incoming.room!=null) {
                 StandardExtensionElement encrypted=stanza.getExtension("encrypted",XmppPqOmemo.NS);
                 StandardExtensionElement header=PqOmemoBundle.one(encrypted,"header");
@@ -774,22 +777,25 @@ public final class XmppSession implements AutoCloseable {
         }
     }
     public boolean modernAvailable() { return modern != null && modern.ready(); }
-    /** Explicit account opt-in. Call on the account worker, before connect or while authenticated. */
+    /** Attach account-local keys before login, independent of any chat's sending preference. */
     public synchronized void configurePq(PqOmemoRecords.Factory records) throws Exception {
         if (closed) throw new IllegalStateException("Session closed");
         if (pq == null) {
+            pqRecords = java.util.Objects.requireNonNull(records);
             try {
                 PqOmemoDevice device = new PqOmemoDevice(accountJid(),records);
                 device.setBlindTrustPolicy(peer -> blindTrustPolicy.test(peer));
                 pq = new XmppPqOmemo(connection,device,listener::devicesChanged);
             }
+            catch (Exception unavailable) { pqFailure = unavailable; throw unavailable; }
             catch (LinkageError missingBackend) { pqFailure = new IllegalStateException("Experimental PQ native backend is unavailable",missingBackend); throw pqFailure; }
         }
     }
     private String accountJid() { return configuredJid; }
     public synchronized void enablePq(PqOmemoRecords.Factory records) throws Exception {
         configurePq(records);
-        if (!connection.isAuthenticated()) throw new IllegalStateException("Connect to enable experimental PQ OMEMO");
+        if (!connection.isAuthenticated()) throw new IllegalStateException("Connect to publish OMEMO2 keys");
+        if (pqAvailable()) return;
         try { pq.initialize(); pqFailure = null; }
         catch(Exception failure) { pqFailure = failure; throw failure; }
     }
@@ -839,6 +845,17 @@ public final class XmppSession implements AutoCloseable {
     private void deliverLegacy(LegacyIncomingJournal.Received received) {
         if(closed) return;
         if(received.message!=null && !directIncomingRoute(received.message)) return;
+        if (received.decrypted != null && received.context.live && !received.context.archived
+                && org.jivesoftware.smackx.delay.DelayInformationManager.getDelayTimestamp(received.context.outer) == null) {
+            OmemoDevice sender = received.decrypted.getSenderDevice();
+            try {
+                if (!omemo.getDevicesOf(sender.getJid()).contains(sender)) {
+                    String peer = sender.getJid().toString();
+                    legacyRechecks.put(peer,sender);
+                    invalidateDevices(peer);
+                }
+            } catch (Exception failure) { legacyFailure = failure; }
+        }
         java.util.concurrent.atomic.AtomicBoolean accepted=new java.util.concurrent.atomic.AtomicBoolean();
         Runnable stored=() -> { if(accepted.compareAndSet(false,true)) acceptLegacy(received); };
         if(received.roomMessage!=null) listener.roomMessage(received.roomMessage,stored);
@@ -968,7 +985,7 @@ public final class XmppSession implements AutoCloseable {
         while(true) {
             long revision;
             synchronized(modernInboxLock) { revision=incomingAccepted; }
-            try { return modernAvailable() ? modern.receive(stanza,time,archiveId) : null; }
+            try { return modern != null ? modern.receive(stanza,time,archiveId) : null; }
             catch(Omemo2IncomingJournal.FullException full) {
                 // Archive decoding runs outside crypto: storage and ACK work must be able to free capacity.
                 recoverIncoming();
@@ -1007,7 +1024,7 @@ public final class XmppSession implements AutoCloseable {
                 if (!pqPayload(stanza) || XmppMessage.pq(stanza,null,own,result.getId(),time,null,null) == null) continue;
                 XmppPqOmemo.Received received = null;
                 try {
-                    if (pqAvailable()) received = pq().receive(stanza,stanza.getFrom().asBareJid().toString(),stanza.getTo().asBareJid().toString(),time.getTime(),result.getId());
+                    if (pq != null) received = pq().receive(stanza,stanza.getFrom().asBareJid().toString(),stanza.getTo().asBareJid().toString(),time.getTime(),result.getId());
                 } catch (PqOmemoJournal.Full full) { pqFailure = full; throw full; }
                 catch (org.signal.libsignal.protocol.DuplicateMessageException duplicate) { continue; }
                 catch (Exception failure) { pqFailure = failure; }
@@ -1081,34 +1098,40 @@ public final class XmppSession implements AutoCloseable {
             connection.login();
             if(closed || Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Connection cancelled");
             long generation=lifecycle.get();
-            enableFeatures();finishModernSetup(generation);started = true;
+            enableFeatures(generation);finishModernSetup(generation);started = true;
         } catch (Exception e) { close(); throw e; }
     }
-    private void enableFeatures() throws Exception {
-        if (org.jivesoftware.smackx.pep.PepManager.getInstanceFor(connection).isSupported()) {
-            omemo.initialize();
-            // Room members need public key bundles without requiring a roster subscription.
-            for (String node:new String[]{"eu.siacs.conversations.axolotl.devicelist","eu.siacs.conversations.axolotl.bundles:"+omemo.getDeviceId()}) {
-                try {
-                    org.jivesoftware.smackx.pubsub.Node published=org.jivesoftware.smackx.pubsub.PubSubManager.getInstanceFor(connection,connection.getUser().asEntityBareJid()).getNode(node);
-                    org.jivesoftware.smackx.pubsub.form.FillableConfigureForm form=published.getNodeConfiguration().getFillableForm();
-                    form.setAccessModel(org.jivesoftware.smackx.pubsub.AccessModel.open); published.sendConfigurationForm(form);
-                } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw interrupted; }
-                catch (org.jivesoftware.smack.XMPPException.XMPPErrorException unsupported) {
-                    // Providers without configurable PEP can still serve existing roster contacts.
-                }
+    private boolean currentLogin(long generation) {
+        org.jxmpp.jid.EntityFullJid user = connection.getUser();
+        return !closed && lifecycle.get() == generation && connection.isAuthenticated()
+                && user != null && configuredJid.equals(user.asBareJid().toString());
+    }
+    private void publishLegacy() throws Exception {
+        omemo.initialize();
+        // Room members need public key bundles without requiring a roster subscription.
+        for (String node:new String[]{"eu.siacs.conversations.axolotl.devicelist","eu.siacs.conversations.axolotl.bundles:"+omemo.getDeviceId()}) {
+            try {
+                org.jivesoftware.smackx.pubsub.Node published=org.jivesoftware.smackx.pubsub.PubSubManager.getInstanceFor(connection,connection.getUser().asEntityBareJid()).getNode(node);
+                org.jivesoftware.smackx.pubsub.form.FillableConfigureForm form=published.getNodeConfiguration().getFillableForm();
+                form.setAccessModel(org.jivesoftware.smackx.pubsub.AccessModel.open); published.sendConfigurationForm(form);
+            } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw interrupted; }
+            catch (org.jivesoftware.smack.XMPPException.XMPPErrorException unsupported) {
+                // Providers without configurable PEP can still serve existing roster contacts.
             }
         }
-        if (modern != null) {
-            try { modern.initialize(); modernFailure = null; }
-            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw interrupted; }
-            catch (Exception unsupported) { modernFailure = unsupported; }
-        }
-        if (pq != null) {
-            try { pq.initialize(); pqFailure = null; }
-            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw interrupted; }
-            catch (Exception unsupported) { pqFailure = unsupported; }
-        }
+    }
+    private void enableFeatures(long generation) throws Exception {
+        publication.start(() -> currentLogin(generation),
+                new OmemoPublication.Profile(this::publishLegacy, failure -> legacyFailure = failure),
+                new OmemoPublication.Profile(() -> {
+                    if (pqRecords != null) {
+                        configurePq(pqRecords);
+                        pq.initialize();
+                    }
+                }, failure -> pqFailure = failure),
+                new OmemoPublication.Profile(() -> {
+                    if (modern != null) modern.initialize();
+                }, failure -> modernFailure = failure));
         CarbonManager carbons = CarbonManager.getInstanceFor(connection);
         if (carbons.isSupportedByServer()) carbons.enableCarbons();
         connection.sendStanza(new org.jivesoftware.smack.packet.Presence(org.jivesoftware.smack.packet.Presence.Type.available));
@@ -1362,7 +1385,7 @@ public final class XmppSession implements AutoCloseable {
     }
     private OmemoMessage.Sent encryptLegacy(EntityBareJid recipient,String body) throws Exception {
         try {
-            if (omemo.getDevicesOf(recipient).isEmpty() && sendingDevices(recipient.toString()).isEmpty()) throw new OmemoSendException(OmemoSendException.Reason.NO_DEVICES);
+            if (sendingDevices(recipient.toString()).isEmpty()) throw new OmemoSendException(OmemoSendException.Reason.NO_DEVICES);
         } catch (org.jivesoftware.smack.XMPPException.XMPPErrorException e) {
             if (e.getStanzaError().getCondition() == org.jivesoftware.smack.packet.StanzaError.Condition.item_not_found) {
                 throw new OmemoSendException(OmemoSendException.Reason.NO_DEVICES);
@@ -1457,10 +1480,23 @@ public final class XmppSession implements AutoCloseable {
             return devices;
         }
     }
+    private final java.util.Map<String,OmemoDevice> legacyRechecks = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Set<String> legacyReconciled = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    boolean legacyListReconciled(String address) {
+        return legacyReconciled.contains(address) && !legacyRechecks.containsKey(address);
+    }
     private Set<OmemoDevice> sendingDevices(String address) throws Exception {
-        Set<OmemoDevice> cached=omemo.getDevicesOf(JidCreate.entityBareFrom(address));
-        // PEP updates the persistent list. Sending only discovers an unknown recipient.
-        return cached.isEmpty() ? devices(address) : cached;
+        EntityBareJid contact = JidCreate.entityBareFrom(address);
+        OmemoDevice sender = legacyRechecks.get(address);
+        Set<OmemoDevice> cached = omemo.getDevicesOf(contact);
+        boolean refresh = sender != null && !cached.contains(sender);
+        if (!refresh && !cached.isEmpty() && !legacyReconciled.contains(address)) {
+            refresh = MonogramLegacyOmemoService.instance().records().hasUnlistedSender(omemo.getOwnDevice(),contact);
+        }
+        Set<OmemoDevice> current = (refresh || cached.isEmpty()) ? devices(address,refresh) : cached;
+        legacyReconciled.add(address);
+        if (sender != null) legacyRechecks.remove(address,sender);
+        return current;
     }
     public OmemoFingerprint fingerprint(OmemoDevice device) throws Exception { return omemo.getFingerprint(device); }
     static String hex(byte[] bytes) { StringBuilder result=new StringBuilder(); for(byte value:bytes) result.append(String.format(java.util.Locale.ROOT,"%02x",value&255)); return result.toString(); }
@@ -1539,6 +1575,7 @@ public final class XmppSession implements AutoCloseable {
         IncomingCapacity.unregister(legacyCapacityKey,this);IncomingCapacity.unregister(modernCapacityKey,this);
         synchronized(modernInboxLock) { modernInbox.clear();modernInboxBytes=0;modernInboxLock.notifyAll(); }
         synchronized(legacyInboxLock) { legacyInbox.clear();legacyInboxBytes=0;legacyInboxLock.notifyAll(); }
+        publication.close();
         MonogramLegacyOmemoService.instance().unregister(omemo);legacyWorker.shutdownNow();keyDiscovery.shutdownNow();
         if (modern != null) modern.close(); if (pq != null) pq.close(); crypto.shutdownNow();
         muji.close(); calls.close(); chatStates.close(); contacts.close(); blocking.close(); rooms.close(); bookmarks.close(); spaces.close(); readSync.close(); fingerprints.close();

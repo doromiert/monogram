@@ -25,6 +25,19 @@ class MonogramDeviceListsTest {
 
     MonogramDeviceLists store() { return new MonogramDeviceLists(new SignalFileBasedOmemoStore(directory.toFile()),new LegacyOmemoTestDatabase()); }
 
+    @Test void authenticatedSenderMissingFromOldListRequiresReconciliationWithoutReactivatingRetiredDevices() throws Exception {
+        MonogramDeviceLists store=store();
+        store.mergeCachedDeviceList(own,contact,list(11,12));
+        store.setDateOfLastReceivedMessage(own,new OmemoDevice(contact,11),new Date());
+        assertFalse(store.hasUnlistedSender(own,contact));
+        store.mergeCachedDeviceList(own,contact,list(12));
+        assertFalse(store.hasUnlistedSender(own,contact));
+        store.setDateOfLastReceivedMessage(own,new OmemoDevice(contact,13),new Date());
+        assertTrue(store.hasUnlistedSender(own,contact));
+        assertEquals(Collections.singleton(12),ids(store.snapshot(own,contact).devices));
+        store.mergeCachedDeviceList(own,contact,list(12,13));
+        assertFalse(store.hasUnlistedSender(own,contact));
+    }
     @Test void originalMergePreservesInactiveHistoryPublicationDatesAndSignalStoreCompatibility() throws Exception {
         MonogramDeviceLists store=store();assertTrue(store instanceof MonogramSignalStore);
         store.mergeCachedDeviceList(own,contact,list(11,12));Date original=new Date(12345);

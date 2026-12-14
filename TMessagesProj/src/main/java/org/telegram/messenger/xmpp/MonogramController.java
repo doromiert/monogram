@@ -846,10 +846,10 @@ public final class MonogramController {
                         });
                     }
                 });
-        if (preferences.getBoolean("pq-enabled-" + details.jid,false)) {
-            try { connecting.configurePq(pqStore.factory(details.jid.toString())); }
-            catch (Exception unavailable) { org.telegram.messenger.FileLog.e(unavailable); }
-        }
+        // The per-conversation version selects outgoing encryption only. Other
+        // clients must be able to address this device before our first send.
+        try { connecting.configurePq(pqStore.factory(details.jid.toString())); }
+        catch (Exception unavailable) { org.telegram.messenger.FileLog.e(unavailable); }
         connecting.setMobileClient(org.telegram.messenger.BuildVars.BUILD_VERSION_STRING,android.os.Build.VERSION.RELEASE);
         connecting.contacts.restoreAllowedContacts(preferences.getStringSet("contact-access-allow-"+details.jid,java.util.Collections.emptySet()));
         connecting.setBlindTrustPolicy(address->details.jid.toString().equals(accountJid())
@@ -2585,7 +2585,6 @@ public final class MonogramController {
             Exception failure = null;
             try {
                 XmppSession expected = session(); String owner = accountJid();
-                if (!preferences.edit().putBoolean("pq-enabled-" + owner,true).commit()) throw new java.io.IOException("Cannot save PQ setting");
                 if (!expected.pqAvailable()) expected.enablePq(pqStore.factory(owner));
                 if (session != expected || !owner.equals(accountJid())) throw new IllegalStateException("Account connection changed");
             } catch (Exception error) { failure = error; }

@@ -14,7 +14,7 @@ import org.jivesoftware.smackx.pep.*;
 import org.jxmpp.jid.impl.JidCreate;
 import org.signal.libsignal.protocol.SignalProtocolAddress;
 
-/** Separate opt-in experimental protocol. Blocking operations belong on the existing crypto worker. */
+/** Independent hybrid profile with its own local key store. Blocking operations belong on the existing crypto worker. */
 public final class XmppPqOmemo implements AutoCloseable {
     public static final String NS = PqOmemoBundle.NS;
     public final PqOmemoDevice device;
@@ -180,7 +180,12 @@ public final class XmppPqOmemo implements AutoCloseable {
         try(PqOmemoRecords tx=device.records.begin()) {
             java.nio.ByteBuffer bytes=java.nio.ByteBuffer.allocate(4+4*ids.size());bytes.putInt(1);
             for(int id:new TreeSet<>(ids))bytes.putInt(id);byte[] encoded=bytes.array();
-            if(!java.util.Arrays.equals(encoded,tx.get(devicesKey(peer)))){tx.put(devicesKey(peer),encoded);tx.commit();}
+            String key = devicesKey(peer);
+            if (tx.get(key + "/refresh") != null || !Arrays.equals(encoded,tx.get(key))) {
+                tx.put(key,encoded);
+                tx.put(key + "/refresh",null);
+                tx.commit();
+            }
         }
         deviceLists.put(peer,new LinkedHashSet<>(ids));listsRefreshed.put(peer,System.nanoTime());
     }
@@ -197,12 +202,29 @@ public final class XmppPqOmemo implements AutoCloseable {
     }
     private Set<Integer> rememberedDevices(String peer) throws Exception {
         try(PqOmemoRecords tx=device.records.begin()) {
-            byte[] encoded=tx.get(devicesKey(peer));if(encoded==null)return null;
+            String key = devicesKey(peer);
+            if (tx.get(key + "/refresh") != null) return null;
+            byte[] encoded=tx.get(key);if(encoded==null)return null;
             if(encoded.length<4 || encoded.length>516 || encoded.length%4!=0)throw new java.security.GeneralSecurityException("Invalid cached PQ device list");
             java.nio.ByteBuffer bytes=java.nio.ByteBuffer.wrap(encoded);
             if(bytes.getInt()!=1)throw new java.security.GeneralSecurityException("Invalid cached PQ device list");
             Set<Integer> ids=new TreeSet<>();while(bytes.hasRemaining()){int id=bytes.getInt();if(id<=0 || !ids.add(id))throw new java.security.GeneralSecurityException("Invalid cached PQ device list");}
             return ids;
+        }
+    }
+    private void authenticatedSender(String peer,int sender) throws Exception {
+        Set<Integer> ids = deviceLists.get(peer);
+        if (ids == null) ids = rememberedDevices(peer);
+        if (ids == null || ids.contains(sender)) return;
+        // Never add a device based on an incoming stanza. Reconcile against
+        // the next authoritative list before using the fast send path again.
+        cacheEpochs.put(peer,new Object());
+        deviceLists.remove(peer);
+        listsRefreshed.remove(peer);
+        try (PqOmemoRecords tx = device.records.begin()) {
+            tx.put(devicesKey(peer) + "/refresh",new byte[]{1});
+            tx.put(discoveryKey(peer),null);
+            tx.commit();
         }
     }
     private List<PqOmemoMessage.Target> sessionTargets(String peer,String conversation) throws Exception {
@@ -293,7 +315,8 @@ public final class XmppPqOmemo implements AutoCloseable {
         return receive(route.outer,route.author,route.room,route.timestamp,archive,route);
     }
     private Received receive(Message outer,String sender,String destination,long timestamp,String archive,RoomCryptoContext room) throws Exception {
-        requireReady();
+        // A PEP outage prevents publication, not use of existing local keys.
+        if (closed) throw new IllegalStateException("PQ session closed");
         String digest = PqOmemoJournal.digest(outer,sender,destination);
         try (PqOmemoRecords tx = device.records.begin()) {
             PqOmemoJournal.Entry cached = PqOmemoJournal.find(tx,digest);
@@ -309,6 +332,17 @@ public final class XmppPqOmemo implements AutoCloseable {
             saved[0] = new PqOmemoJournal.Entry(digest,fingerprint,outer,content,timestamp,archive,room);
             PqOmemoJournal.save(tx,saved[0]);
         });
+        if (archive == null && (room == null || !room.archived)
+                && org.jivesoftware.smackx.delay.DelayInformationManager.getDelayTimestamp(outer) == null) {
+            try {
+                StandardExtensionElement encrypted = outer.getExtension("encrypted", NS);
+                int sid = Integer.parseInt(PqOmemoBundle.one(encrypted,"header").getAttributeValue("sid"));
+                authenticatedSender(sender, sid);
+            } catch (Exception metadataFailure) {
+                // Receipt and durable plaintext already committed. Do not mask them with a cache error.
+                lastError = metadataFailure;
+            }
+        }
         return new Received(saved[0]);
     }
     public synchronized List<Received> pending() throws Exception {

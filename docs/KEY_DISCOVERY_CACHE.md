@@ -9,8 +9,15 @@ device could process incoming messages. A raw list without a snapshot remains
 readable. A missing list and an intentionally empty list remain distinct.
 The change preserves existing identities, sessions and keys.
 
-Desktop Legacy OMEMO also checks the published list when an authenticated live
-sender reveals a device missing from the cached list. A server-assigned PEP
+Android and Desktop publish Legacy, OMEMO 2 (PQ) and Classic OMEMO 2 on
+login. A failed publication retries independently after 30 seconds with
+exponential backoff up to one hour. Resuming a stream retries pending work.
+Incoming messages use their envelope's protocol and local keys even if
+publication is pending. Blind trust applies independently of the outgoing
+version and respects explicit fingerprint rejections.
+
+Both clients check the published Legacy or PQ list before replying when an
+authenticated live sender is missing from the cached list. A server-assigned PEP
 item ID is a hint to fetch the current list. It cannot grant trust, resurrect
 a removed device or replace a list with an old publication. Archive replay
 does not trigger this check. See the [sender diagnostics proposal](PROPOSED_XEP_SENDER_CLIENT.md)

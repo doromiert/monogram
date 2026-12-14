@@ -365,7 +365,9 @@ public final class XmppOmemo2 implements AutoCloseable {
     public Received receive(Message outer) throws Exception { return receive(outer,null,null); }
     public Received receive(Message outer, java.util.Date archiveTime) throws Exception { return receive(outer,archiveTime,null); }
     public Received receive(Message outer, java.util.Date archiveTime,String archiveId) throws Exception {
-        requireReady(); Omemo2Payload.direct(outer);
+        // Reading addressed ciphertext only needs this account's local key store.
+        if (closed) throw new IllegalStateException("OMEMO2 session closed");
+        Omemo2Payload.direct(outer);
         if (!outer.getFrom().asBareJid().toString().equals(device.jid) && !outer.getTo().asBareJid().toString().equals(device.jid)) throw Omemo2Bundle.invalid();
         Omemo2IncomingJournal.Envelope envelope=Omemo2IncomingJournal.envelope(outer);
         List<ExtensionElement> encrypted = outer.getExtensions("encrypted",NS);

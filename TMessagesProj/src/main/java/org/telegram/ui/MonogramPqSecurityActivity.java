@@ -60,7 +60,7 @@ public final class MonogramPqSecurityActivity extends MonogramSettingsActivity {
                     if(!failures.isEmpty())throw new java.io.IOException(String.join("\n",failures));
                     complete=true;
                     message = found.isEmpty() ? "No other OMEMO2 devices found." : "Compare OMEMO2 fingerprints before trusting devices.";
-                } else message = "Enable OMEMO2 to publish a post-quantum hybrid identity and discover compatible devices.";
+                } else message = "OMEMO2 key publication is pending. Monogram will retry automatically.";
             } catch (Exception error) { message = com.negzero.monogram.xmpp.XmppRequestException.describe(error); }
             final String fingerprint = own, result = message; final boolean ready = available, replace=complete;
             AndroidUtilities.runOnUIThread(() -> {
@@ -73,7 +73,7 @@ public final class MonogramPqSecurityActivity extends MonogramSettingsActivity {
     @Override protected void fillItems(ArrayList<UItem> items,UniversalAdapter adapter) {
         items.add(UItem.asHeader("Post-quantum OMEMO2"));
         items.add(UItem.asShadow("OMEMO2 uses Monocles-compatible post-quantum hybrid keys. Everyone in the conversation needs a compatible client. When blind trust is enabled, it approves new or changed participant keys and authenticated keys from your own devices for that conversation; explicitly blocked devices stay blocked. Without blind trust, compare fingerprints before trusting. OMEMO2 never falls back to another encryption mode."));
-        items.add(UItem.asButton(1,enabled ? "Refresh OMEMO2 fingerprints" : "Enable OMEMO2").setEnabled(!busy));
+        items.add(UItem.asButton(1,enabled ? "Refresh OMEMO2 fingerprints" : "Retry OMEMO2 setup").setEnabled(!busy));
         if (status != null) items.add(UItem.asShadow(status));
         if (ownFingerprint != null) {
             items.add(UItem.asHeader("Your OMEMO2 fingerprint")); items.add(UItem.asShadow(grouped(ownFingerprint)));
@@ -91,7 +91,7 @@ public final class MonogramPqSecurityActivity extends MonogramSettingsActivity {
         if (busy) return;
         if (item.id == 1) {
             if (enabled) { load(true); return; }
-            busy = true; status = "Enabling OMEMO2…"; refresh(); final int request = ++generation;
+            busy = true; status = "Publishing OMEMO2 keys…"; refresh(); final int request = ++generation;
             MonogramController.get(currentAccount).enablePq(error -> {
                 if (request != generation) return; busy = false;
                 if (error != null) { status = com.negzero.monogram.xmpp.XmppRequestException.describe(error); refresh(); }

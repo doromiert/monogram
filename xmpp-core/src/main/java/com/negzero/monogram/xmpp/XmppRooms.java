@@ -1053,7 +1053,9 @@ public final class XmppRooms implements AutoCloseable {
             if(closed || account==null) throw new OmemoSendException(OmemoSendException.Reason.ROOM_CHANGED);
             if(automatic) {
                 Set<OmemoDevice> cached=omemo.getDevicesOf(recipient);
-                if(!cached.isEmpty()) { lists.put(recipient,new Lookup<>(cached,null));continue; }
+                if(!cached.isEmpty() && (legacySession == null || legacySession.legacyListReconciled(recipient.toString()))) {
+                    lists.put(recipient,new Lookup<>(cached,null));continue;
+                }
                 try { checkUnavailable(recipient.toString(),failures); }
                 catch(Exception backoff) { lists.put(recipient,new Lookup<>(null,backoff));continue; }
             }

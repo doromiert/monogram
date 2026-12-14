@@ -55,6 +55,50 @@ class PqOmemoNativeTest {
             return PqOmemoMessage.decrypt(to,message,from.jid,to.jid,System.currentTimeMillis());
         }
     }
+    @Test void authenticatedNewPhoneInvalidatesOnlyStalePqRecipientsAcrossRestart() throws Exception {
+        Pair p = new Pair();
+        int oldId = p.bob.id == 1 ? 2 : 1;
+        Message encrypted = p.send(p.bob,p.alice,p.aliceBundle,"new phone");
+        java.lang.reflect.Method save = XmppPqOmemo.class.getDeclaredMethod("rememberDevices", String.class, java.util.Set.class);
+        java.lang.reflect.Method read = XmppPqOmemo.class.getDeclaredMethod("rememberedDevices", String.class);
+        save.setAccessible(true);
+        read.setAccessible(true);
+        try (MixTestConnection connection = new MixTestConnection();
+             XmppPqOmemo service = new XmppPqOmemo(connection,p.alice,peer -> {})) {
+            save.invoke(service,p.bob.jid,Collections.singleton(oldId));
+            assertEquals(Collections.singleton(oldId), read.invoke(service,p.bob.jid));
+            assertEquals("new phone",service.receive(encrypted,p.bob.jid,p.alice.jid,System.currentTimeMillis(),null).content.getBody());
+            assertNull(read.invoke(service,p.bob.jid));
+        }
+        try (MixTestConnection connection = new MixTestConnection();
+             XmppPqOmemo service = new XmppPqOmemo(connection,new PqOmemoDevice(p.alice.jid,p.a),peer -> {})) {
+            assertNull(read.invoke(service,p.bob.jid));
+            assertTrue(service.device.fingerprints(p.bob.jid).get(0).trusted);
+            save.invoke(service,p.bob.jid,Collections.singleton(p.bob.id));
+            assertEquals(Collections.singleton(p.bob.id),read.invoke(service,p.bob.jid));
+        }
+    }
+    @Test void incomingPqUsesLocalKeysBeforeSuccessfulPublication() throws Exception {
+        Pair p = new Pair();
+        try (PqOmemoRecords tx = p.a.begin()) {
+            tx.put(PqOmemoSignalStore.trust(new SignalProtocolAddress(p.bob.jid,p.bob.id)),null);
+            tx.commit();
+        }
+        p.alice.setBlindTrustPolicy(p.bob.jid::equals);
+        Message encrypted = p.send(p.bob,p.alice,p.aliceBundle,"still readable");
+        try (MixTestConnection connection = new MixTestConnection();
+             XmppPqOmemo service = new XmppPqOmemo(connection,p.alice,peer -> {})) {
+            assertFalse(service.ready());
+            XmppPqOmemo.Received decoded = service.receive(encrypted,p.bob.jid,p.alice.jid,System.currentTimeMillis(),null);
+            assertEquals("still readable",decoded.content.getBody());
+            assertFalse(service.ready(), "local decryption cannot enable sending");
+            service.accepted(decoded);
+            assertThrows(IllegalStateException.class, () -> service.encrypt(encrypted));
+            service.close();
+            assertThrows(IllegalStateException.class, () ->
+                    service.receive(encrypted,p.bob.jid,p.alice.jid,System.currentTimeMillis(),null));
+        }
+    }
     @Test void contactBlindTrustApprovesPqButPreservesBlocksAndOwnReview() throws Exception {
         Pair p = new Pair();
         SignalProtocolAddress bob = new SignalProtocolAddress(p.bob.jid,p.bob.id);

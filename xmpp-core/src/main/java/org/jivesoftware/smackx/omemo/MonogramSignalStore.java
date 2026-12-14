@@ -225,6 +225,18 @@ public class MonogramSignalStore extends OmemoStore<IdentityKeyPair,IdentityKey,
     @Override public boolean containsRawSession(OmemoDevice own,OmemoDevice contact) {
         try { return loadRawSession(own,contact)!=null; } catch(IOException failure) { throw new IllegalStateException("Cannot read legacy session",failure); }
     }
+    // LAST_RECEIVED is written only after successful decryption. Older clients
+    // could have such a session without ever refreshing their outgoing list.
+    public boolean hasUnlistedSender(OmemoDevice own, BareJid peer) throws Exception {
+        try (LegacyOmemoRecords tx = begin(own)) {
+            OmemoCachedDeviceList cached = withTransaction(own, tx, () -> loadCachedDeviceList(own,peer));
+            for (int id : tx.ids(LAST_RECEIVED,peer.toString())) {
+                if (!cached.getActiveDevices().contains(id) && !cached.getInactiveDevices().contains(id)) return true;
+            }
+            return false;
+        }
+    }
+
     private byte[] encodeList(OmemoCachedDeviceList list) throws IOException {
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(bytes);
         for(Set<Integer> ids:Arrays.asList(list.getActiveDevices(),list.getInactiveDevices())) { out.writeInt(ids.size());for(int id:new TreeSet<>(ids)) out.writeInt(id); }
