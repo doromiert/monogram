@@ -23,6 +23,24 @@ public class MonogramUpdaterTest {
         assertTrue(signer.getMessage().contains("different signing key"));
         assertThrows(java.io.IOException.class,()->MonogramUpdater.verifyPackage(apk(current.packageName,74439,"0.2.228","1234"),current,"0.2.228"));
     }
+    @Test public void resumeDoesNotPostponeChecksOrRepeatAnAcknowledgedRelease() {
+        MonogramUpdater.Schedule schedule=new MonogramUpdater.Schedule();
+        long hour=3600000;
+        assertEquals(0,schedule.delay(0));
+        schedule.checked(100,true);
+        assertEquals(hour-20,schedule.delay(120));
+        assertEquals(0,schedule.delay(100+hour));
+        assertEquals(0,schedule.reminderDelay(120,"0.2.272"));
+        schedule.shown(121,"0.2.272");
+        assertEquals(0,schedule.reminderDelay(122,"0.2.273"));
+        schedule.checked(100+hour,true);
+        assertEquals(21,schedule.reminderDelay(100+hour,"0.2.272"));
+        assertEquals(1,schedule.reminderDelay(hour+120,"0.2.272"));
+        assertEquals(0,schedule.reminderDelay(hour+121,"0.2.272"));
+        schedule.checked(200,false);
+        assertEquals(900000,schedule.delay(200));
+        assertEquals(0,schedule.delay(900201));
+    }
     private JSONObject release() throws Exception {
         JSONObject asset=new JSONObject().put("name","monogram-0.2.144-arm64.apk").put("state","uploaded")
                 .put("browser_download_url","https://github.com/doromiert/monogram/releases/download/v0.2.144/monogram-0.2.144-arm64.apk")

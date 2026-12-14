@@ -17,6 +17,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -44,6 +45,7 @@ import java.io.File;
 
 public class UpdateAppAlertDialog extends BottomSheet {
 
+    private CheckBox acknowledgement;
     private BetaUpdate appUpdate;
     private int accountNum;
     private RadialProgress radialProgress;
@@ -148,6 +150,8 @@ public class UpdateAppAlertDialog extends BottomSheet {
         appUpdate = update;
         accountNum = account;
         setCanceledOnTouchOutside(false);
+        allowNestedScroll = false;
+        setCanDismissWithTouchOutside(false);
 
         setApplyTopPadding(false);
         setApplyBottomPadding(false);
@@ -269,9 +273,19 @@ public class UpdateAppAlertDialog extends BottomSheet {
         messageTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
         messageTextView.setMovementMethod(new AndroidUtilities.LinkMovementMethodMy());
         messageTextView.setLinkTextColor(Theme.getColor(Theme.key_dialogTextLink));
-        messageTextView.setText(LocaleController.formatString(R.string.AppBetaUpdateVersion, appUpdate.version, appUpdate.versionCode));
+        messageTextView.setText(LocaleController.formatString(R.string.MonogramUpdateVersions,
+                org.telegram.messenger.BuildVars.BUILD_VERSION_STRING, appUpdate.version));
         messageTextView.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.TOP);
         linearLayout.addView(messageTextView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 23, 0, 23, 5));
+
+        acknowledgement = new CheckBox(context);
+        acknowledgement.setText(LocaleController.getString(R.string.MonogramUpdateAcknowledge));
+        acknowledgement.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        acknowledgement.setTextColor(Theme.getColor(Theme.key_dialogTextBlack));
+        acknowledgement.setButtonTintList(android.content.res.ColorStateList.valueOf(Theme.getColor(Theme.key_dialogTextLink)));
+        acknowledgement.setMinHeight(AndroidUtilities.dp(48));
+        acknowledgement.setSingleLine(false);
+        linearLayout.addView(acknowledgement, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 20, 12, 20, 8));
 
         if (!TextUtils.isEmpty(appUpdate.changelog)) {
             TextView changelogTextView = new TextView(getContext());
@@ -301,22 +315,48 @@ public class UpdateAppAlertDialog extends BottomSheet {
                 if (file == null) return;
                 Activity activity = AndroidUtilities.findActivity(getContext());
                 if (activity == null) return;
-                AndroidUtilities.openForView(file, "Monogram.apk", "application/vnd.android.package-archive", activity, null, false);
-                dismiss();
+                if (AndroidUtilities.openForView(file, "Monogram.apk", "application/vnd.android.package-archive", activity, null, false)) {
+                    UpdateAppAlertDialog.super.dismiss();
+                }
             });
         } else {
             doneButton.setText(LocaleController.formatString(R.string.AppUpdateDownloadNow), false);
             doneButton.setOnClickListener(v -> {
                 ApplicationLoader.applicationLoaderInstance.downloadUpdate();
-                dismiss();
+                if (ApplicationLoader.applicationLoaderInstance.isDownloadingUpdate()) {
+                    UpdateAppAlertDialog.super.dismiss();
+                }
             });
         }
         container.addView(doneButton, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 48, Gravity.FILL_HORIZONTAL | Gravity.BOTTOM, 20, 0, 20, 48 + 4 + 8));
 
         ButtonWithCounterView scheduleButton = new ButtonWithCounterView(context, false, null);
         scheduleButton.setText(LocaleController.getString(R.string.AppUpdateRemindMeLater), false);
+        scheduleButton.setEnabled(false);
+        acknowledgement.setOnCheckedChangeListener((button, checked) -> {
+            scheduleButton.setEnabled(checked);
+            setCanDismissWithTouchOutside(checked);
+            setAllowNestedScroll(checked);
+        });
         scheduleButton.setOnClickListener(v -> dismiss());
         container.addView(scheduleButton, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 48, Gravity.FILL_HORIZONTAL | Gravity.BOTTOM, 20, 4, 20, 8));
+    }
+
+    @Override
+    public void onBackPressed() {
+        dismiss();
+    }
+
+    @Override
+    public void dismiss() {
+        Activity activity = AndroidUtilities.findActivity(getContext());
+        if (acknowledgement != null && !acknowledgement.isChecked() && activity != null
+                && !activity.isFinishing() && !activity.isDestroyed()) {
+            scrollView.smoothScrollTo(0, 0);
+            acknowledgement.announceForAccessibility(acknowledgement.getText());
+            return;
+        }
+        super.dismiss();
     }
 
     private void runShadowAnimation(final int num, final boolean show) {

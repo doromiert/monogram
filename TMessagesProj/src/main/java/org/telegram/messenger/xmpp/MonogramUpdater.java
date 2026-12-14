@@ -17,7 +17,9 @@ public final class MonogramUpdater {
     private static final MonogramUpdater INSTANCE=new MonogramUpdater();
     public static MonogramUpdater get() { return INSTANCE; }
     static final String API="https://api.github.com/repos/doromiert/monogram/releases/latest";
-    private static final long MAX_APK=256L*1024*1024, INTERVAL=24L*60*60*1000;
+    private static final long MAX_APK=256L*1024*1024;
+    static final long INTERVAL=TimeUnit.HOURS.toMillis(1);
+    static final long RETRY=TimeUnit.MINUTES.toMillis(15);
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ArrayList<Runnable> callbacks=new ArrayList<>();
     private Release release;
@@ -25,15 +27,50 @@ public final class MonogramUpdater {
     private float progress;
     private File downloaded;
     private volatile int generation;
-    private long lastCheck;
-    private final Runnable dailyCheck=()->check(false,()->{
+    private final Schedule schedule=new Schedule();
+    private boolean manualCheck;
+    private final Runnable periodicCheck=()->{
+        if(!ApplicationLoader.mainInterfacePaused) check(false,null);
+    };
+    private final Runnable deferredReminder=()->remind(false);
+
+    // Check and reminder clocks are independent. Resuming the activity should
+    // neither postpone a due check nor show the same prompt on every unlock.
+    static final class Schedule {
+        private long nextCheck,nextReminder;
+        private String promptedVersion;
+        long delay(long now) { return Math.max(0,nextCheck-now); }
+        void checked(long now,boolean success) { nextCheck=now+(success ? INTERVAL : RETRY); }
+        long reminderDelay(long now,String version) {
+            return version.equals(promptedVersion) ? Math.max(0,nextReminder-now) : 0;
+        }
+        void shown(long now,String version) { promptedVersion=version;nextReminder=now+INTERVAL; }
+    }
+
+    private void scheduleCheck() {
+        AndroidUtilities.cancelRunOnUIThread(periodicCheck);
+        AndroidUtilities.runOnUIThread(periodicCheck,Math.max(1000,schedule.delay(android.os.SystemClock.elapsedRealtime())));
+    }
+    private void remind(boolean manual) {
+        AndroidUtilities.cancelRunOnUIThread(deferredReminder);
+        org.telegram.ui.LaunchActivity activity=org.telegram.ui.LaunchActivity.instance;
         BetaUpdate pending=update();
-        if(pending!=null && !downloading() && !ApplicationLoader.mainInterfacePaused && org.telegram.ui.LaunchActivity.instance!=null)
-            ApplicationLoader.applicationLoaderInstance.showCustomUpdateAppPopup(org.telegram.ui.LaunchActivity.instance,pending,UserConfig.selectedAccount);
-    });
-    private void scheduleDailyCheck() {
-        AndroidUtilities.cancelRunOnUIThread(dailyCheck);
-        AndroidUtilities.runOnUIThread(dailyCheck,Math.max(1000,INTERVAL-(android.os.SystemClock.elapsedRealtime()-lastCheck)));
+        if(pending==null || downloading() || ApplicationLoader.mainInterfacePaused || activity==null
+                || activity.isFinishing() || activity.isDestroyed()) return;
+        long now=android.os.SystemClock.elapsedRealtime();
+        long wait=schedule.reminderDelay(now,pending.version);
+        if(!manual && wait>0) {
+            // A prompt deferred while composing can fall due after the next
+            // successful poll. Wait only for the remainder of that hour.
+            if(wait<schedule.delay(now)) AndroidUtilities.runOnUIThread(deferredReminder,wait);
+            return;
+        }
+        if(!activity.canShowMonogramUpdate(manual)) {
+            AndroidUtilities.runOnUIThread(deferredReminder,15000);
+            return;
+        }
+        if(ApplicationLoader.applicationLoaderInstance.showCustomUpdateAppPopup(activity,pending,UserConfig.selectedAccount))
+            schedule.shown(now,pending.version);
     }
 
     static final class Release {
@@ -71,8 +108,17 @@ public final class MonogramUpdater {
     private static void notice(String value) { AndroidUtilities.runOnUIThread(()->Toast.makeText(ApplicationLoader.applicationContext,value,Toast.LENGTH_LONG).show()); }
     public synchronized void check(boolean force,Runnable done) {
         if(done!=null) callbacks.add(done);
+        if(force && !manualCheck) {
+            manualCheck=true;
+            notice(LocaleController.getString(R.string.MonogramCheckingUpdates));
+        }
         if(checking) return;
-        if(!force && lastCheck>0 && android.os.SystemClock.elapsedRealtime()-lastCheck<INTERVAL) { complete();scheduleDailyCheck();return; }
+        if(!force && schedule.delay(android.os.SystemClock.elapsedRealtime())>0) {
+            complete();scheduleCheck();
+            AndroidUtilities.runOnUIThread(deferredReminder);
+            return;
+        }
+        AndroidUtilities.cancelRunOnUIThread(deferredReminder);
         checking=true;
         worker.execute(()->{
             String error=null;Release next=null;boolean success=false;
@@ -85,10 +131,13 @@ public final class MonogramUpdater {
             } catch(Exception failed) { error="Could not check Monogram updates. Try again later.";FileLog.e(failed); }
             final Release found=next;final String failure=error;final boolean ok=success;
             AndroidUtilities.runOnUIThread(()->{
+                final boolean manual;
                 synchronized(this) {
                     checking=false;
-                    lastCheck=android.os.SystemClock.elapsedRealtime();
-                    scheduleDailyCheck();
+                    manual=manualCheck;
+                    manualCheck=false;
+                    schedule.checked(android.os.SystemClock.elapsedRealtime(),ok);
+                    scheduleCheck();
                     if(ok) {
                         if(release==null || found==null || !release.version.equals(found.version) || !release.digest.equals(found.digest)) {
                             if(downloading) cancel();
@@ -99,8 +148,9 @@ public final class MonogramUpdater {
                     complete();
                 }
                 event(NotificationCenter.appUpdateAvailable);
-                if(force && failure!=null) notice(failure);
-                else if(force && found==null) notice("Monogram is up to date.");
+                if(manual && failure!=null) notice(failure);
+                else if(manual && found==null) notice("Monogram is up to date.");
+                else if(ok) remind(manual);
             });
         });
     }
@@ -177,8 +227,10 @@ public final class MonogramUpdater {
                 event(NotificationCenter.appUpdateAvailable);
             }
             if(accepted) AndroidUtilities.runOnUIThread(()->{
-                if(job!=generation || org.telegram.ui.LaunchActivity.instance==null || ApplicationLoader.mainInterfacePaused) return;
-                ApplicationLoader.applicationLoaderInstance.showCustomUpdateAppPopup(org.telegram.ui.LaunchActivity.instance,update(),UserConfig.selectedAccount);
+                if(job==generation) {
+                    schedule.nextReminder=0;
+                    remind(true);
+                }
             });
         });
     }

@@ -5672,6 +5672,19 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         return foundContacts;
     }
 
+    public boolean canShowMonogramUpdate(boolean manual) {
+        if (!isResumed || !hasWindowFocus() || actionBarLayout == null || SharedConfig.appLocked
+                || SharedConfig.isWaitingForPasscodeEnter || getVisibleDialog() != null
+                || (termsOfServiceView != null && termsOfServiceView.getVisibility() == View.VISIBLE)
+                || (PhotoViewer.hasInstance() && PhotoViewer.getInstance().isVisible())
+                || VoIPService.getSharedInstance() != null) return false;
+        BaseFragment fragment = getLastFragment();
+        if (fragment != null && fragment.getVisibleDialog() != null && fragment.getVisibleDialog().isShowing()) return false;
+        return manual || (!(fragment instanceof ChatActivity && ((ChatActivity) fragment).isKeyboardVisible())
+                && SystemClock.elapsedRealtime() - lastMonogramInput >= 5000);
+    }
+
+    private long lastMonogramInput = -5000;
     private boolean firstAppUpdateCheck = true;
     public void checkAppUpdate(boolean force, Browser.Progress progress) {
         if (!ApplicationLoader.isStandaloneBuild() && !ApplicationLoader.isBetaBuild() && !ApplicationLoader.applicationLoaderInstance.isCustomUpdate()) {
@@ -5681,6 +5694,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             return;
         }
         if (ApplicationLoader.applicationLoaderInstance.isCustomUpdate()) {
+            if (ApplicationLoader.applicationLoaderInstance.handlesUpdatePrompts()) {
+                ApplicationLoader.applicationLoaderInstance.checkUpdate(force, progress == null ? null : progress::end);
+                return;
+            }
             final BetaUpdate prevUpdate = ApplicationLoader.applicationLoaderInstance.getUpdate();
             final boolean first = firstAppUpdateCheck;
             firstAppUpdateCheck = false;
@@ -6454,6 +6471,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     @Override
     public void onUserInteraction() {
         super.onUserInteraction();
+        lastMonogramInput = SystemClock.elapsedRealtime();
         voipLaunchedInBackground = false;
     }
 

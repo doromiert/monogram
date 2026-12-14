@@ -698,6 +698,7 @@ public class ApplicationLoader extends Application {
     public float getDownloadingUpdateProgress() {
         return 0.0f;
     }
+    public boolean handlesUpdatePrompts() { return false; }
     public void checkUpdate(boolean force, Runnable whenDone) {}
     public BetaUpdate getUpdate() {
         return null;

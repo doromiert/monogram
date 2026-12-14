@@ -8,7 +8,9 @@ public class ApplicationLoaderImpl extends ApplicationLoader {
         return BuildConfig.APPLICATION_ID;
     }
 
+    private java.lang.ref.WeakReference<org.telegram.ui.Components.UpdateAppAlertDialog> updateDialog;
     @Override public boolean isCustomUpdate() { return true; }
+    @Override public boolean handlesUpdatePrompts() { return true; }
     @Override public BetaUpdate getUpdate() { return org.telegram.messenger.xmpp.MonogramUpdater.get().update(); }
     @Override public void checkUpdate(boolean force, Runnable done) { org.telegram.messenger.xmpp.MonogramUpdater.get().check(force,done); }
     @Override public void downloadUpdate() { org.telegram.messenger.xmpp.MonogramUpdater.get().download(); }
@@ -20,6 +22,11 @@ public class ApplicationLoaderImpl extends ApplicationLoader {
         return new org.telegram.ui.Components.UpdateLayout(activity,parent);
     }
     @Override public boolean showCustomUpdateAppPopup(android.content.Context context, BetaUpdate update, int account) {
-        new org.telegram.ui.Components.UpdateAppAlertDialog(context,update,account).show();return true;
+        org.telegram.ui.Components.UpdateAppAlertDialog current=updateDialog==null ? null : updateDialog.get();
+        if(current!=null && current.isShowing()) return false;
+        org.telegram.ui.Components.UpdateAppAlertDialog dialog=new org.telegram.ui.Components.UpdateAppAlertDialog(context,update,account);
+        updateDialog=new java.lang.ref.WeakReference<>(dialog);
+        dialog.show();
+        return true;
     }
 }

@@ -2782,6 +2782,9 @@
     <string name="AppUpdateNow">Update Now</string>
     <string name="AppUpdateDownloadNow">Download Now</string>
     <string name="AppUpdateRemindMeLater">Remind me later</string>
+    <string name="MonogramUpdateAcknowledge">I acknowledge that the version of Monogram I’m using is outdated and potentially broken, and that my bug reports should be ignored.</string>
+    <string name="MonogramCheckingUpdates">Checking for updates…</string>
+    <string name="MonogramUpdateVersions">Installed %1$s · Available %2$s</string>
     <string name="AppUpdateChangelogEmpty">**What\'s new?**\n\n• Bug fixes and improvements.</string>
     <string name="Permanent">Permanent</string>
     <string name="LinkHashExpired">Link is no longer active</string>

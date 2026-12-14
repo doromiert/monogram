@@ -1,6 +1,21 @@
 # GitHub application updates
 
-The regular Monogram APK uses Telegram's existing optional update sheet, progress bar and Android installer entry. Settings exposes Check for updates. Launch checks the latest stable GitHub release from doromiert/monogram at every process startup and then once per day while the process remains alive. Checks do not download APKs automatically.
+The regular Monogram APK uses the existing update sheet, progress bar and
+Android installer. Starting with 0.2.271, Monogram checks the latest stable
+release from doromiert/monogram at startup and once an hour while in use. It
+checks on resume when due, retries a failed check after 15 minutes and shares
+one in-flight request with manual checks from Settings. Downloads stay manual.
+
+Automatic reminders wait until the activity can accept input and the user has
+finished typing. Download and installation are available immediately. To choose
+Remind me later or close the sheet, the user must acknowledge that this build
+is outdated and may be broken. Each new prompt starts unchecked. The same
+release can prompt again after an hour or on a manual check. The acknowledgment
+stays local to the dialog and has no effect on how bug reports are handled.
+
+Desktop follows the same reminder policy for its own published releases. The
+desktop Update action opens the official release page. Users of distribution
+packages install updates through their package manager.
 
 Release tags must be plain vMAJOR.MINOR.PATCH. The arm64 build selects monogram-VERSION-arm64.apk. Other architectures require equivalently named compatible assets. Draft/prerelease releases and incompatible assets are ignored. GitHub's SHA-256 asset digest is mandatory.
 
