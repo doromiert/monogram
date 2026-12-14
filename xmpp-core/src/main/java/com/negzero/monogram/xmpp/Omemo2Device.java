@@ -184,18 +184,18 @@ public final class Omemo2Device {
         for (int device : new java.util.TreeSet<>(devices)) { if (device <= 0) throw Omemo2Bundle.invalid(); bytes.putInt(device); }
         byte[] known=ByteBuffer.allocate(bytes.capacity()+4).putInt(1).put(bytes.array()).array();
         try (Omemo2Records tx = records.begin()) {
-            if(!Arrays.equals(known,tx.load(DEVICES,peer,1))) {
-                tx.save(DEVICES,peer,0,bytes.array().length == 0 ? null : bytes.array());
-                tx.save(DEVICES,peer,1,known);tx.commit();
+            if(!Arrays.equals(known,tx.load(DEVICES,peer,DEVICE_LIST_SNAPSHOT))) {
+                tx.save(DEVICES,peer,DEVICE_LIST_RAW,bytes.array().length == 0 ? null : bytes.array());
+                tx.save(DEVICES,peer,DEVICE_LIST_SNAPSHOT,known);tx.commit();
             }
         }
     }
     Set<Integer> knownDevices(String peer) throws Exception {
         peer=JidCreate.entityBareFrom(peer).toString();
         try(Omemo2Records tx=records.begin()) {
-            byte[] bytes=tx.load(DEVICES,peer,1);
+            byte[] bytes=tx.load(DEVICES,peer,DEVICE_LIST_SNAPSHOT);
             if(bytes==null) {
-                bytes=tx.load(DEVICES,peer,0);
+                bytes=tx.load(DEVICES,peer,DEVICE_LIST_RAW);
                 if(bytes==null)return null;
                 bytes=ByteBuffer.allocate(bytes.length+4).putInt(1).put(bytes).array();
             }
@@ -217,7 +217,7 @@ public final class Omemo2Device {
     public Set<Integer> devices(String peer) throws Exception {
         peer = JidCreate.entityBareFrom(peer).toString();
         try (Omemo2Records tx = records.begin()) {
-            byte[] bytes = tx.load(DEVICES,peer,0); Set<Integer> result = new HashSet<>();
+            byte[] bytes = tx.load(DEVICES,peer,DEVICE_LIST_RAW); Set<Integer> result = new HashSet<>();
             if (bytes != null) { if (bytes.length%4 != 0 || bytes.length > 2000) throw incomplete(); ByteBuffer ids = ByteBuffer.wrap(bytes); while (ids.hasRemaining()) { int id = ids.getInt(); if (id <= 0 || !result.add(id)) throw incomplete(); } }
             return result;
         }

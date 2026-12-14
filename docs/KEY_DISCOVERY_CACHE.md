@@ -1,5 +1,21 @@
 # Encryption discovery cache (0.2.265)
 
+## Device list compatibility in 0.2.271
+
+The Android Classic OMEMO 2 store accepts both device-list slots. Slot 0
+contains the raw list and slot 1 stores a versioned snapshot, including an
+explicitly empty list. Rejecting slot 1 prevented Classic startup before the
+device could process incoming messages. A raw list without a snapshot remains
+readable. A missing list and an intentionally empty list remain distinct.
+The change preserves existing identities, sessions and keys.
+
+Desktop Legacy OMEMO also checks the published list when an authenticated live
+sender reveals a device missing from the cached list. A server-assigned PEP
+item ID is a hint to fetch the current list. It cannot grant trust, resurrect
+a removed device or replace a list with an old publication. Archive replay
+does not trigger this check. See the [sender diagnostics proposal](PROPOSED_XEP_SENDER_CLIENT.md)
+for how to identify a sending build even when the recipient lacks a key.
+
 ## Trusted-device retention (0.2.268)
 
 Android disables Smack's automatic 28-day own-device expiry and its 400-unanswered-send

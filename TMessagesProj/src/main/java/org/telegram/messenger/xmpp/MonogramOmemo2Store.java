@@ -89,7 +89,8 @@ final class MonogramOmemo2Store extends SQLiteOpenHelper {
                 active();
                 if (kind < IDENTITY || kind > INCOMING || peer == null) throw new IllegalArgumentException("Invalid OMEMO2 record");
                 if (kind >= SESSION && kind <= TRUSTED || kind == SEEN || kind == DEVICES || kind == REJECTED) {
-                    if ((kind == DEVICES ? id != 0 : id <= 0) || !JidCreate.entityBareFrom(peer).toString().equals(peer)) throw new IllegalArgumentException("Invalid OMEMO2 peer/device");
+                    boolean validId = kind == DEVICES ? id == DEVICE_LIST_RAW || id == DEVICE_LIST_SNAPSHOT : id > 0;
+                    if (!validId || !JidCreate.entityBareFrom(peer).toString().equals(peer)) throw new IllegalArgumentException("Invalid OMEMO2 peer/device");
                 } else if(kind==INCOMING) {
                     if(!peer.isEmpty() || id<0 || id>Omemo2IncomingJournal.MAX_ENTRIES) throw new IllegalArgumentException("Invalid incoming OMEMO2 record");
                 } else if (!peer.isEmpty() || kind != IDENTITY && kind != META && id == 0) throw new IllegalArgumentException("Invalid local OMEMO2 record");

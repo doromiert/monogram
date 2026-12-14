@@ -5,6 +5,11 @@ import android.content.Context;
 import android.database.sqlite.SQLiteOpenHelper;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import org.junit.Assume;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -28,6 +33,52 @@ public class Omemo2AndroidStoreTest {
     private int device(SQLiteOpenHelper database, String owner) throws Exception {
         Method method = database.getClass().getDeclaredMethod("device",String.class); method.setAccessible(true);
         return (Integer)method.invoke(database,owner);
+    }
+    @Test public void classicDiscoveryUpgradesDeviceListsAndPersistsKnownEmpty() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        String file = "classic-device-lists.db", owner = "alice@example.org", peer = "bob@example.org";
+        context.deleteDatabase(file);
+        Set<Integer> published = new HashSet<>(Arrays.asList(10, 20));
+        try {
+            int id;
+            try (SQLiteOpenHelper db = open(context, file)) {
+                id = device(db, owner);
+                Omemo2Device local = new Omemo2Device(owner, id, () -> begin(db, owner, id));
+                try (Omemo2Records tx = begin(db, owner, id)) {
+                    // Pre-cache builds stored just the raw IDs, without a version header.
+                    tx.save(Omemo2Records.DEVICES, peer, 0, ByteBuffer.allocate(4).putInt(10).array());
+                    tx.commit();
+                }
+                assertNull(local.knownDevices(owner));
+                assertEquals(Collections.singleton(10), local.knownDevices(peer));
+                // This is the first local operation after fetching our own PEP list at login.
+                local.devices(owner, Collections.singleton(id));
+                local.devices(peer, published);
+                assertEquals(published, local.devices(peer));
+                assertEquals(published, local.knownDevices(peer));
+            }
+            try (SQLiteOpenHelper db = open(context, file)) {
+                Omemo2Device local = new Omemo2Device(owner, id, () -> begin(db, owner, id));
+                assertEquals(id, device(db, owner));
+                assertEquals(published, local.knownDevices(peer));
+                local.devices(peer, Collections.emptySet());
+            }
+            try (SQLiteOpenHelper db = open(context, file)) {
+                Omemo2Device local = new Omemo2Device(owner, id, () -> begin(db, owner, id));
+                assertEquals(Collections.singleton(id), local.knownDevices(owner));
+                assertEquals(Collections.emptySet(), local.knownDevices(peer));
+                assertTrue(local.devices(peer).isEmpty());
+                assertNull(local.knownDevices("unknown@example.org"));
+                try (Omemo2Records tx = begin(db, owner, id)) {
+                    for (int slot : new int[]{-1, 2}) {
+                        assertThrows(IllegalArgumentException.class, () -> tx.load(Omemo2Records.DEVICES, peer, slot));
+                        assertThrows(IllegalArgumentException.class, () -> tx.save(Omemo2Records.DEVICES, peer, slot, new byte[]{1}));
+                    }
+                    assertThrows(IllegalArgumentException.class, () -> tx.load(Omemo2Records.SESSION, peer, 0));
+                    assertThrows(IllegalArgumentException.class, () -> tx.load(Omemo2Records.DEVICES, peer + "/phone", 1));
+                }
+            }
+        } finally { context.deleteDatabase(file); }
     }
     @Test public void generatedBundleRotationAndRefusalsSurviveRealSqliteReopen() throws Exception {
         Assume.assumeTrue("Build the host JNI library first",new java.io.File(System.getProperty("monogram.omemo2.library","")).isFile());
