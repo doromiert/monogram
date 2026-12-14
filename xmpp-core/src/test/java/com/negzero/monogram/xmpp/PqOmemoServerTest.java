@@ -99,15 +99,17 @@ class PqOmemoServerTest {
             Message wire=alice.service.encrypt(clear);
             assertFalse(wire.toXML().toString().contains(clear.getBody()));
             assertEquals(clear.getBody(),bob.service.receive(wire,alice.device.jid,bob.device.jid,System.currentTimeMillis(),null).content.getBody());
+            // These edits are out of band. Force discovery so the assertions inspect
+            // the new server state instead of the hourly discovery cache.
             // Lost server prekeys do not destroy a pinned established session.
-            removeBundle(bob);assertTrue(alice.service.discover(bob.device.jid).get(0).active);
+            removeBundle(bob);assertTrue(alice.service.discover(bob.device.jid,null,true).get(0).active);
             clear.setStanzaId(UUID.randomUUID().toString());clear.setBody("continue the trusted ratchet");
             assertEquals(clear.getBody(),bob.service.receive(alice.service.encrypt(clear),alice.device.jid,bob.device.jid,System.currentTimeMillis(),null).content.getBody());
             // An observed key change cannot use the old pin as a missing-bundle fallback.
             try(PqOmemoRecords tx=alice.records.begin()) {
                 tx.put(PqOmemoSignalStore.observed(PqOmemoDevice.remote(bob.device.jid,bob.device.id)),new byte[2625]);tx.commit();
             }
-            assertFalse(alice.service.discover(bob.device.jid).get(0).active);
+            assertFalse(alice.service.discover(bob.device.jid,null,true).get(0).active);
             Exception absent=assertThrows(java.security.GeneralSecurityException.class,() -> alice.service.encrypt(clear));
             assertTrue(XmppRequestException.describe(absent).contains("republish their keys"));
         }
@@ -123,13 +125,13 @@ class PqOmemoServerTest {
             // Confirmed absence is special; invalid authenticated bundle data still fails closed.
             PubSubManager.getInstanceFor(bob.connection,JidCreate.entityBareFrom(bob.device.jid)).getLeafNode(PqOmemoPep.BUNDLES)
                     .publish(new PayloadItem<ExtensionElement>(Integer.toString(bob.device.id),StandardExtensionElement.builder("bundle",XmppPqOmemo.NS).build()));
-            assertThrows(java.security.GeneralSecurityException.class,() -> alice.service.discover(bob.device.jid));
+            assertThrows(java.security.GeneralSecurityException.class,() -> alice.service.discover(bob.device.jid,null,true));
             assertThrows(java.security.GeneralSecurityException.class,() -> alice.service.encrypt(clear));
-            bob.service.replenish();alice.service.discover(bob.device.jid);
+            bob.service.replenish();alice.service.discover(bob.device.jid,null,true);
             Node node=PubSubManager.getInstanceFor(bob.connection,JidCreate.entityBareFrom(bob.device.jid)).getNode(PqOmemoPep.BUNDLES);
             org.jivesoftware.smackx.pubsub.form.FillableConfigureForm config=node.getNodeConfiguration().getFillableForm();
             config.setAccessModel(AccessModel.whitelist);node.sendConfigurationForm(config);
-            assertThrows(XmppRequestException.class,() -> alice.service.discover(bob.device.jid));
+            assertThrows(XmppRequestException.class,() -> alice.service.discover(bob.device.jid,null,true));
             assertThrows(XmppRequestException.class,() -> alice.service.encrypt(clear));
         }
     }

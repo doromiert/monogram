@@ -36,6 +36,46 @@ class PqOmemoMucTest {
     void trust(XmppSession from,String jid) throws Exception {
         for(PqOmemoDevice.Fingerprint key:from.pq().discover(jid))from.pq().device.trust(jid,key.device,key.fingerprint,true);
     }
+    private static void exchange(XmppSession from, XmppSession to, PqOmemoMucTest inbox,
+                                 XmppMessage.Encryption mode, int sequence) throws Exception {
+        String body="mixed-mode-"+sequence;
+        String id=from.send(to.ownJid(),body,mode,null);
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(15);
+        while(System.nanoTime()<deadline) {
+            XmppMessage message=inbox.direct.poll(100,TimeUnit.MILLISECONDS);
+            if(message==null || message.outgoing) continue;
+            assertTrue(message.readable && message.encrypted);
+            assertEquals(body,message.body);
+            assertEquals(mode,message.encryption);
+            assertTrue(message.ids.containsValue(id));
+            return;
+        }
+        fail("No delivery for "+mode+" message "+sequence);
+    }
+    @Test void freshLoginPublishesBothProfilesAndBlindTrustReceivesEitherFormat() throws Exception {
+        XmppSession.initializeOmemo(new File(root,"muc-keys"),LegacyOmemoTestDatabase.shared());
+        PqOmemoMucTest other=new PqOmemoMucTest();
+        try(XmppSession alice=session("pqdualalice",19101); XmppSession bob=other.session("pqdualbob",19102)) {
+            alice.configurePq(new PqOmemoNativeTest.Database());
+            bob.configurePq(new PqOmemoNativeTest.Database());
+            alice.setBlindTrustPolicy("pqdualbob@localhost"::equals);
+            bob.setBlindTrustPolicy("pqdualalice@localhost"::equals);
+            alice.connect();
+            bob.connect();
+            for(XmppSession session:Arrays.asList(alice,bob)) {
+                assertNull(session.legacyFailure());
+                assertNull(session.pqFailure());
+                assertTrue(session.pqAvailable());
+            }
+            // No manual enablement, fingerprint review or first send by the recipient.
+            exchange(alice,bob,other,XmppMessage.Encryption.LEGACY_OMEMO,1);
+            exchange(alice,bob,other,XmppMessage.Encryption.LEGACY_OMEMO,2);
+            exchange(bob,alice,this,XmppMessage.Encryption.PQ_OMEMO,3);
+            exchange(alice,bob,other,XmppMessage.Encryption.PQ_OMEMO,4);
+            exchange(bob,alice,this,XmppMessage.Encryption.LEGACY_OMEMO,5);
+            exchange(bob,alice,this,XmppMessage.Encryption.PQ_OMEMO,6);
+        }
+    }
     @Test void sharedDmAndMucSessionsDeliverCorrectionsAndAuthenticatedRoomMetadata() throws Exception {
         XmppSession.initializeOmemo(new File(root,"muc-keys"),LegacyOmemoTestDatabase.shared());
         try(XmppSession alice=session("pqroomalice",18701);XmppSession bob=session("pqroombob",18702)) {
